@@ -1,4 +1,4 @@
-import { supabase } from "./lib/supabase";
+import { supabase } from "@/lib/supabase";
 
 export async function generateWorkoutPlan(profile: any) {
   const { data: userData } = await supabase.auth.getUser();

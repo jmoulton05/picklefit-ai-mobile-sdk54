@@ -8,7 +8,7 @@ import {
     Text,
     View,
 } from "react-native";
-import { supabase } from "./lib/supabase";
+import { supabase } from "@/lib/supabase";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 

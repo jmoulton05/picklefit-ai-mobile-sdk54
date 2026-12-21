@@ -19,7 +19,7 @@ import {
   VictoryScatter,
 } from "victory-native";
 import GameLogModal from "../GameLogModal";
-import { supabase } from "../lib/supabase";
+import { supabase } from "@/lib/supabase";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 

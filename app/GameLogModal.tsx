@@ -12,7 +12,7 @@ import {
   View,
 } from "react-native";
 import { VictoryArea, VictoryAxis, VictoryChart, VictoryScatter } from "victory-native";
-import { supabase } from "./lib/supabase";
+import { supabase } from "@/lib/supabase";
 
 // Map stored focus keys → display labels (parallel to the Log Match survey).
 const FOCUS_LABELS: Record<string, string> = {

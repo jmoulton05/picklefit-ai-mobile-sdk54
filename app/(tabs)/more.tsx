@@ -6,7 +6,7 @@ import MaterialIcons from "@expo/vector-icons/MaterialIcons";
 import { router } from "expo-router";
 import { useState } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
-import { supabase } from "../lib/supabase";
+import { supabase } from "@/lib/supabase";
 
 // ─── Menu Item ────────────────────────────────────────────────────────────────
 

@@ -9,7 +9,7 @@ import {
   Text,
   View,
 } from "react-native";
-import { supabase } from "./lib/supabase";
+import { supabase } from "@/lib/supabase";
 import {
   BADGES,
   fetchPercentiles,
@@ -19,7 +19,7 @@ import {
   toTopPercent,
   xpToNextLevel,
   type Percentiles,
-} from "./lib/xp";
+} from "@/lib/xp";
 
 // Darken a hex color by a factor (0–1) — used for the level-bar gradient that
 // fades from a deeper shade of the tier color up to the tier color itself.
