@@ -446,7 +446,7 @@ export default function ProfileScreen() {
         .single();
 
       const { data, error } = await supabase.functions.invoke("generate-plan", {
-        body: { profile: fullProfile },
+        body: { profile: { ...fullProfile, user_id: userId } },
       });
 
       // generate-plan returns a friendly `message` on a handled failure

@@ -591,7 +591,7 @@ export default function HomeScreen() {
       if (!profile) throw new Error("Profile not found");
 
       const { data, error } = await supabase.functions.invoke("generate-plan", {
-        body: { profile },
+        body: { profile: { ...profile, user_id: userData.user.id } },
       });
 
       if (error || !data?.plan) throw new Error("Failed to generate plan");

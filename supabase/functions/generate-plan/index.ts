@@ -26,9 +26,6 @@ const EQUIPMENT_MAP: Record<string, string[]> = {
 Deno.serve(async (req) => {
   try {
     console.log("Function started");
-    const { profile } = await req.json();
-    console.log("Profile received, user_id:", profile?.user_id);
-
     const apiKey = Deno.env.get("GEMINI_API_KEY");
     const supabaseUrl = Deno.env.get("SUPABASE_URL");
     const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
@@ -41,6 +38,24 @@ Deno.serve(async (req) => {
     }
 
     const supabase = createClient(supabaseUrl, serviceRoleKey);
+
+    // ─── Verify the caller ─────────────────────────────────────────────────────
+    // The service role key bypasses RLS, so the user ID must come from the
+    // caller's verified token and never from the request body.
+    const token = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "");
+    const { data: authData, error: authError } = token
+      ? await supabase.auth.getUser(token)
+      : { data: { user: null }, error: null };
+    if (authError || !authData.user) {
+      return new Response(
+        JSON.stringify({ error: "Unauthorized" }),
+        { status: 401, headers: { "Content-Type": "application/json" } }
+      );
+    }
+
+    const body = await req.json();
+    const profile = { ...body.profile, user_id: authData.user.id };
+    console.log("Profile received, user_id:", profile.user_id);
 
     // ─── Fetch drill library (pickleball) ──────────────────────────────────────
     console.log("Fetching drills...");
@@ -169,6 +184,7 @@ Deno.serve(async (req) => {
     const { data: recentFeedback } = await supabase
       .from("workout_feedback")
       .select("difficulty, energy_level, satisfaction, pain_discomfort, notes, created_at, workout_id")
+      .eq("user_id", profile.user_id)
       .order("created_at", { ascending: false })
       .limit(5);
 
@@ -208,7 +224,8 @@ Deno.serve(async (req) => {
     console.log("Fetching personal bests...");
     const { data: recentSets } = await supabase
       .from("exercise_sets")
-      .select("weight_lbs, reps, duration_seconds, workout_exercise_id")
+      .select("weight_lbs, reps, duration_seconds, workout_exercise_id, workout_exercises!inner(user_id)")
+      .eq("workout_exercises.user_id", profile.user_id)
       .not("weight_lbs", "is", null)
       .order("weight_lbs", { ascending: false })
       .limit(50);
