@@ -9,8 +9,8 @@ import {
   View,
 } from "react-native";
 import { MultiSelect } from "react-native-element-dropdown";
-import { generateWorkoutPlan } from "./generatePlan";
-import { supabase } from "./lib/supabase";
+import { generateWorkoutPlan } from "@/lib/generatePlan";
+import { supabase } from "@/lib/supabase";
 
 export default function InjuriesEquipmentScreen() {
   const [injuries, setInjuries] = useState("");

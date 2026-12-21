@@ -14,7 +14,7 @@ import {
     View,
 } from "react-native";
 import YoutubePlayer from "react-native-youtube-iframe";
-import { supabase } from "./lib/supabase";
+import { supabase } from "@/lib/supabase";
 
 // ─── Helpers (mirrored from WorkoutActiveScreen) ──────────────────────────────
 

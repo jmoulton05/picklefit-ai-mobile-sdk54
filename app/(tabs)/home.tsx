@@ -1,7 +1,6 @@
 import MaterialCommunityIcons from "@expo/vector-icons/MaterialCommunityIcons";
-import { useFocusEffect } from "@react-navigation/native";
 import { LinearGradient } from "expo-linear-gradient";
-import { useLocalSearchParams, useRouter } from "expo-router";
+import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useState } from "react";
 import {
   ActivityIndicator,
@@ -12,8 +11,8 @@ import {
   Text,
   View,
 } from "react-native";
-import { supabase } from "../lib/supabase";
-import { getLevel, getLevelProgress, xpToNextLevel } from "../lib/xp";
+import { supabase } from "@/lib/supabase";
+import { getLevel, getLevelProgress, xpToNextLevel } from "@/lib/xp";
 import LogMatchModal from "../LogMatchModal";
 
 // ─── Week strip day type ──────────────────────────────────────────────────────
@@ -591,7 +590,7 @@ export default function HomeScreen() {
       if (!profile) throw new Error("Profile not found");
 
       const { data, error } = await supabase.functions.invoke("generate-plan", {
-        body: { profile },
+        body: { profile: { ...profile, user_id: userData.user.id } },
       });
 
       if (error || !data?.plan) throw new Error("Failed to generate plan");

@@ -23,7 +23,7 @@ export default function TabLayout() {
         name="home"
         options={{ title: "Home", 
           tabBarIcon : ({ color, size }) => (
-            <Ionicons name="home" size={size} color={color} />
+            <Ionicons name="home" size={size} color={color as string} />
           )
         }}
       />
@@ -32,7 +32,7 @@ export default function TabLayout() {
         name="plan"
         options={{ title: "Plan", 
           tabBarIcon : ({ color, size }) => (
-            <Foundation name="clipboard-notes" size={size} color={color} />
+            <Foundation name="clipboard-notes" size={size} color={color as string} />
           )
         }}
       />
@@ -41,7 +41,7 @@ export default function TabLayout() {
         name="progress"
         options={{ title: "Progress",
           tabBarIcon : ({ color, size }) => (
-            <AntDesign name="area-chart" size={size} color={color} />
+            <AntDesign name="area-chart" size={size} color={color as string} />
           )
          }}
       />
@@ -50,7 +50,7 @@ export default function TabLayout() {
         name="more"
         options={{ title: "More",
           tabBarIcon : ({ color, size }) => (
-            <Ionicons name="menu" size={size} color={color} />
+            <Ionicons name="menu" size={size} color={color as string} />
           )
          }}
       />

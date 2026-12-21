@@ -9,8 +9,8 @@ import {
   Text,
   View,
 } from "react-native";
-import { generateWorkoutPlan } from "../generatePlan";
-import { supabase } from "../lib/supabase";
+import { generateWorkoutPlan } from "@/lib/generatePlan";
+import { supabase } from "@/lib/supabase";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 

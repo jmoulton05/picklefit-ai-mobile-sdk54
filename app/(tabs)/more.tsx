@@ -4,7 +4,9 @@ import FontAwesome5 from "@expo/vector-icons/FontAwesome5";
 import MaterialCommunityIcons from "@expo/vector-icons/MaterialCommunityIcons";
 import MaterialIcons from "@expo/vector-icons/MaterialIcons";
 import { router } from "expo-router";
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useState } from "react";
+import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { supabase } from "@/lib/supabase";
 
 // ─── Menu Item ────────────────────────────────────────────────────────────────
 
@@ -31,6 +33,20 @@ function MenuItem({
 // ─── Main Screen ──────────────────────────────────────────────────────────────
 
 export default function MoreScreen() {
+  const [loggingOut, setLoggingOut] = useState(false);
+
+  const handleLogout = async () => {
+    setLoggingOut(true);
+    // "local" ends this device's session only, not the user's other devices.
+    const { error } = await supabase.auth.signOut({ scope: "local" });
+    setLoggingOut(false);
+    if (error) {
+      Alert.alert("Couldn't log out", "Please check your connection and try again.");
+      return;
+    }
+    router.replace("/login");
+  };
+
   return (
     <ScrollView
       style={styles.scroll}
@@ -40,7 +56,7 @@ export default function MoreScreen() {
       {/* Header */}
       <View style={styles.header}>
         <Text style={styles.heading}>More</Text>
-        <Pressable onPress={() => router.push("/login")}>
+        <Pressable onPress={handleLogout} disabled={loggingOut}>
           <Text style={styles.logoutText}>Logout</Text>
         </Pressable>
       </View>

@@ -15,13 +15,13 @@ import {
 } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-aware-scroll-view";
 import YoutubePlayer from "react-native-youtube-iframe";
-import { supabase } from "./lib/supabase";
+import { supabase } from "@/lib/supabase";
 import {
   awardXpAndBadges,
   calcWorkoutXp,
   estimateExerciseMinutes,
   type AwardResult
-} from "./lib/xp";
+} from "@/lib/xp";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 

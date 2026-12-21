@@ -2,7 +2,7 @@ import { router } from "expo-router";
 import { useState } from "react";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { Dropdown } from "react-native-element-dropdown";
-import { supabase } from "./lib/supabase";
+import { supabase } from "@/lib/supabase";
 
 export default function ProfileBuilderScreen() {
   const [age, setAge] = useState("");

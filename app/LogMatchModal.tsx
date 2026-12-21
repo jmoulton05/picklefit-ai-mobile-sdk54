@@ -12,7 +12,7 @@ import {
     TextInput,
     View,
 } from "react-native";
-import { supabase } from "./lib/supabase";
+import { supabase } from "@/lib/supabase";
 
 // Pickleball focus areas — same vocabulary as the profile/onboarding, so match
 // surveys feed the plan generator using terms it already understands.

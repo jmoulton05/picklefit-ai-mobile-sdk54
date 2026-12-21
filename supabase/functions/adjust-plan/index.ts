@@ -34,9 +34,6 @@ const labelFor = (key: string) => FOCUS_LABELS[key] || key;
 Deno.serve(async (req) => {
   try {
     // ── SETUP ────────────────────────────────────────────────────────────────
-    const { user_id } = await req.json();
-    console.log("adjust-plan called for user:", user_id, "DRY_RUN:", DRY_RUN);
-
     const apiKey = Deno.env.get("GEMINI_API_KEY");
     const supabaseUrl = Deno.env.get("SUPABASE_URL");
     const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
@@ -49,6 +46,23 @@ Deno.serve(async (req) => {
     }
 
     const supabase = createClient(supabaseUrl, serviceRoleKey);
+
+    // ─── Verify the caller ─────────────────────────────────────────────────────
+    // The service role key bypasses RLS, so the user ID must come from the
+    // caller's verified token and never from the request body.
+    const token = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "");
+    const { data: authData, error: authError } = token
+      ? await supabase.auth.getUser(token)
+      : { data: { user: null }, error: null };
+    if (authError || !authData.user) {
+      return new Response(
+        JSON.stringify({ error: "Unauthorized" }),
+        { status: 401, headers: { "Content-Type": "application/json" } }
+      );
+    }
+
+    const user_id = authData.user.id;
+    console.log("adjust-plan called for user:", user_id, "DRY_RUN:", DRY_RUN);
 
     // ── GATHER ─────────────────────────────────────────────────────────────────
     const { data: profile, error: profileError } = await supabase
