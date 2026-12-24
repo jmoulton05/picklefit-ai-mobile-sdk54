@@ -1,4 +1,6 @@
-import { createClient } from "jsr:@supabase/supabase-js@2";
+import { pickDrills, safeDupr } from "../_shared/drills.ts";
+import { askGemini } from "../_shared/gemini.ts";
+import { CORS, getCaller, json } from "../_shared/http.ts";
 
 // ─── Equipment translation: your onboarding values → ExerciseDB equipment ──────
 // ExerciseDB uses its own equipment vocabulary. We map each onboarding option to
@@ -23,39 +25,66 @@ const EQUIPMENT_MAP: Record<string, string[]> = {
   other: [],
 };
 
+const GENERIC_ERROR = "Something went wrong creating your plan. Please try again.";
+
+const shuffle = <T>(items: T[]): T[] => {
+  const a = [...items];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+};
+
+// A usable plan has seven numbered days, something to train, and no empty
+// Workout/Fitness/Pickleball section.
+const isCompletePlan = (plan: string): boolean => {
+  const days = plan.split(/(?=^\W*Day\s+\d+\s*:)/gim).filter((d) => /^\W*Day\s+\d+\s*:/i.test(d));
+  if (days.length !== 7) return false;
+  if (!days.every((d, i) => Number(d.match(/Day\s+(\d+)/i)![1]) === i + 1)) return false;
+
+  let trainingSections = 0;
+  for (const day of days) {
+    let itemsInSection = -1; // -1 = not inside a training section
+    for (const line of [...day.split("\n").map((l) => l.replace(/\*\*/g, "").trim()), "Cooldown:"]) {
+      if (/^[-•*]/.test(line)) {
+        if (itemsInSection >= 0) itemsInSection++;
+      } else if (/^(warmup|cooldown|workout|fitness|pickleball skill work|active recovery|rest)\b.*:/i.test(line)) {
+        if (itemsInSection === 0) return false;
+        itemsInSection = /^(workout|fitness|pickleball skill work)/i.test(line) ? 0 : -1;
+        if (itemsInSection === 0) trainingSections++;
+      }
+    }
+  }
+  return trainingSections > 0;
+};
+
 Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
+
   try {
-    console.log("Function started");
-    const apiKey = Deno.env.get("GEMINI_API_KEY");
-    const supabaseUrl = Deno.env.get("SUPABASE_URL");
-    const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+    if (!Deno.env.get("GEMINI_API_KEY")) return json({ error: "Missing GEMINI_API_KEY.", message: GENERIC_ERROR }, 500);
 
-    if (!apiKey || !supabaseUrl || !serviceRoleKey) {
-      return new Response(
-        JSON.stringify({ error: "Missing required environment secrets." }),
-        { status: 500, headers: { "Content-Type": "application/json" } }
-      );
+    const { supabase, user } = await getCaller(req);
+    if (!user) return json({ error: "Unauthorized" }, 401);
+    if (!user.user_metadata?.ai_consent_at) {
+      return json({ error: "No AI consent", message: "Turn on AI Coaching in Settings to create a plan." }, 403);
     }
 
-    const supabase = createClient(supabaseUrl, serviceRoleKey);
-
-    // ─── Verify the caller ─────────────────────────────────────────────────────
-    // The service role key bypasses RLS, so the user ID must come from the
-    // caller's verified token and never from the request body.
-    const token = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "");
-    const { data: authData, error: authError } = token
-      ? await supabase.auth.getUser(token)
-      : { data: { user: null }, error: null };
-    if (authError || !authData.user) {
-      return new Response(
-        JSON.stringify({ error: "Unauthorized" }),
-        { status: 401, headers: { "Content-Type": "application/json" } }
-      );
-    }
-
-    const body = await req.json();
-    const profile = { ...body.profile, user_id: authData.user.id };
-    console.log("Profile received, user_id:", profile.user_id);
+    // Read the saved profile rather than trusting the request.
+    const { data: savedProfile, error: profileError } = await supabase
+      .from("profiles")
+      .select("age, gender, height, weight, dupr_rating, workout_frequency, days_per_week, session_length, goal, pickle_focus_area, fit_focus_area, injuries, equipment, other_equipment")
+      .eq("id", user.id)
+      .maybeSingle();
+    if (profileError || !savedProfile) return json({ error: "Profile not found", message: GENERIC_ERROR }, 404);
+    const profile = {
+      ...savedProfile,
+      user_id: user.id,
+      dupr_rating: safeDupr(savedProfile.dupr_rating),
+      days_per_week: Math.min(Math.max(Number(savedProfile.days_per_week) || 3, 1), 7),
+      session_length: savedProfile.session_length || "60",
+    };
 
     // ─── Fetch drill library (pickleball) ──────────────────────────────────────
     console.log("Fetching drills...");
@@ -69,26 +98,15 @@ Deno.serve(async (req) => {
       .select("name, category, skill_level, focus_areas, description, instructions, equipment, difficulty_min_dupr, difficulty_max_dupr")
       .or("difficulty_min_dupr.is.null,difficulty_min_dupr.lte." + profile.dupr_rating)
       .or("difficulty_max_dupr.is.null,difficulty_max_dupr.gte." + profile.dupr_rating)
-      .limit(50);
+      .limit(200);
 
     if (drillsError) {
       console.log("Drills error:", drillsError.message);
-      return new Response(JSON.stringify({ error: drillsError.message }), {
-        status: 500,
-        headers: { "Content-Type": "application/json" },
-      });
+      return json({ error: "Could not load drills.", message: GENERIC_ERROR }, 500);
     }
     console.log("Drills fetched:", drills?.length || 0);
 
-    const filteredDrills = (drills || [])
-      .filter((drill) => {
-        const drillFocus = drill.focus_areas || [];
-        return (
-          userFocusAreas.length === 0 ||
-          drillFocus.some((f: string) => userFocusAreas.includes(f))
-        );
-      })
-      .slice(0, 25);
+    const filteredDrills = pickDrills<any>(drills || [], userFocusAreas, 40);
 
     // Assign each drill a stable code (D1, D2, ...) and remember its exact name.
     // Gemini will reference drills BY CODE only, so it can never alter the name.
@@ -127,7 +145,7 @@ Deno.serve(async (req) => {
       .from("exercises")
       .select("name, body_part, target_muscle, equipment")
       .in("equipment", equipmentList)
-      .limit(400);
+      .limit(1000);
 
     // Distribute across body parts for variety, up to a cap. A larger, well-
     // distributed list means Gemini almost always finds a suitable approved
@@ -141,7 +159,9 @@ Deno.serve(async (req) => {
     }
     // Round-robin pick across body parts until we hit the cap.
     const selectedExercises: { name: string; target_muscle: string }[] = [];
+    // Shuffled so each new plan has different exercises to choose from.
     const bodyPartKeys = Object.keys(byBodyPart);
+    for (const bp of bodyPartKeys) byBodyPart[bp] = shuffle(byBodyPart[bp]);
     let idx = 0;
     while (selectedExercises.length < EX_CAP && bodyPartKeys.some((k) => byBodyPart[k].length > 0)) {
       const bp = bodyPartKeys[idx % bodyPartKeys.length];
@@ -380,7 +400,7 @@ USER PROFILE:
 - Overall Goal: ${profile.goal}
 - Pickleball Focus Areas: ${(profile.pickle_focus_area || []).join(", ")}
 - Fitness Focus Areas: ${(profile.fit_focus_area || []).join(", ")}
-- Injuries/Limitations: ${profile.injuries || "None"}
+- Injuries/Limitations: ${String(profile.injuries || "None").slice(0, 1000)}
 - Equipment Available: ${(profile.equipment || []).join(", ")}${profile.other_equipment ? `, ${profile.other_equipment}` : ""}
 ${feedbackContext}
 ${prContext}
@@ -400,8 +420,10 @@ RULES:
 - Keep all workouts within ${profile.session_length} minutes
 - Sets/reps for strength work: follow the adaptation instructions above
 - Apply progressive overload across the week using known PRs as baseline
-- Include warmup and cooldown every day (these are freeform, no codes)
-- Add rest or active recovery days based on availability
+- Include warmup and cooldown on every training day (these are freeform, no codes)
+- Schedule EXACTLY ${profile.days_per_week} training days. Every other day is a rest day
+- Rest days: the day title must start with "Rest", followed only by an "Active Recovery:" section with 1-3 easy freeform items. No Workout, Fitness or Pickleball Skill Work section on a rest day
+- Training day titles must not contain the words "rest" or "recovery"
 
 OUTPUT FORMAT — follow this exactly for all 7 days:
 
@@ -419,74 +441,21 @@ Cooldown:
 
 Repeat for Day 2 through Day 7. In Workout/Fitness/Pickleball sections, every item must start with a CODE (E# or D#), not a name. Do not add any text before Day 1 or after Day 7.`;
 
-    // ─── Call Gemini (with retry on transient 503/429 overload errors) ─────────
-    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-    const callGemini = async () => {
-      return await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            systemInstruction: { parts: [{ text: systemInstruction }] },
-            contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-            generationConfig: {
-              temperature: 0.4,
-              topP: 0.9,
-              maxOutputTokens: 8192,
-            },
-          }),
+    // ─── Call Gemini ───────────────────────────────────────────────────────────
+    // One retry if the plan comes back cut off or with days missing.
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const answer = await askGemini({ system: systemInstruction, prompt: userPrompt });
+      if (!answer.ok) {
+        if (answer.busy) {
+          return json({ error: "AI busy", message: "The AI is experiencing high demand right now. Please try again in a moment." }, 503);
         }
-      );
-    };
-
-    // Gemini sometimes returns 503 (overloaded) or 429 (rate limited) under load.
-    // These are transient, so retry a few times with increasing waits before
-    // giving up. Most requests succeed on the 2nd or 3rd attempt.
-    const MAX_ATTEMPTS = 4;
-    let response: Response | null = null;
-    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-      response = await callGemini();
-      console.log(`Gemini attempt ${attempt} status:`, response.status);
-
-      // Success or a non-retryable error → stop looping.
-      if (response.ok || (response.status !== 503 && response.status !== 429)) {
-        break;
+        continue;
       }
-
-      // Transient error and we have attempts left → wait, then retry.
-      if (attempt < MAX_ATTEMPTS) {
-        const waitMs = 1000 * Math.pow(2, attempt - 1); // 1s, 2s, 4s
-        console.log(`Gemini ${response.status} — retrying in ${waitMs}ms...`);
-        await sleep(waitMs);
-      }
+      const plan = resolveCodes(answer.text);
+      if (isCompletePlan(plan)) return json({ plan });
+      console.log("Incomplete plan on attempt", attempt, "length:", plan.length);
     }
-
-    if (!response) {
-      return new Response(JSON.stringify({ error: "No response from Gemini." }), {
-        status: 503,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-
-    const data = await response.json();
-
-    if (!response.ok) {
-      console.log("Gemini error:", JSON.stringify(data));
-      // Friendlier message for the overload case so the app can show something nice.
-      const friendly =
-        response.status === 503 || response.status === 429
-          ? "The AI is experiencing high demand right now. Please try again in a moment."
-          : "Something went wrong generating your plan. Please try again.";
-      return new Response(JSON.stringify({ error: data, message: friendly }), {
-        status: response.status,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-
-    let plan = data.candidates?.[0]?.content?.parts?.[0]?.text || "No plan generated.";
-    console.log("Plan generated, length:", plan.length);
+    return json({ error: "Incomplete plan", message: GENERIC_ERROR }, 502);
 
     // ─── Substitute codes → real names ─────────────────────────────────────────
     // Gemini referenced exercises/drills by code (E#, D#). Swap each code for its
@@ -498,16 +467,16 @@ Repeat for Day 2 through Day 7. In Workout/Fitness/Pickleball sections, every it
     // code. Any such line that (a) has an unresolved code, or (b) has NO code at
     // all (Gemini wrote a raw name), is DROPPED — so an invented name can never
     // reach the user. Warmup/Cooldown lines are freeform and never dropped.
+    function resolveCodes(raw: string): string {
     let resolved = 0;
     let droppedLines = 0;
 
     // Track which section we're in as we walk the lines.
-    const CODED_SECTION = /^(workout|fitness|pickleball skill work)\s*:/i;
-    const FREEFORM_SECTION = /^(warmup|cooldown)\s*:/i;
-    const SECTION_HEADER = /^[A-Za-z].*:\s*$/; // a "Section:" header line
+    const CODED_SECTION = /^\**(workout|fitness|pickleball skill work)\b.*:/i;
+    const FREEFORM_SECTION = /^\**(warmup|cooldown|active recovery|rest)\b.*:/i;
     let inCodedSection = false;
 
-    plan = plan
+    const plan = raw
       .split("\n")
       .map((line: string) => {
         const trimmed = line.trim();
@@ -516,7 +485,8 @@ Repeat for Day 2 through Day 7. In Workout/Fitness/Pickleball sections, every it
         if (CODED_SECTION.test(trimmed)) { inCodedSection = true; return line; }
         if (FREEFORM_SECTION.test(trimmed)) { inCodedSection = false; return line; }
         // A Day header or blank line — keep, doesn't change coded context meaningfully.
-        if (/^Day\s+\d+\s*:/i.test(trimmed) || /^===/.test(trimmed) || /^---/.test(trimmed) || trimmed === "") {
+        if (/^\W*Day\s+\d+\s*:/i.test(trimmed)) { inCodedSection = false; return line; }
+        if (/^===/.test(trimmed) || /^---/.test(trimmed) || trimmed === "") {
           return line;
         }
 
@@ -548,15 +518,11 @@ Repeat for Day 2 through Day 7. In Workout/Fitness/Pickleball sections, every it
 
     console.log("Codes resolved to names:", resolved, "| dropped invalid lines:", droppedLines);
 
-    return new Response(JSON.stringify({ plan }), {
-      headers: { "Content-Type": "application/json" },
-    });
+    return plan;
+    }
 
   } catch (error) {
     console.log("Caught error:", String(error));
-    return new Response(JSON.stringify({ error: String(error) }), {
-      status: 500,
-      headers: { "Content-Type": "application/json" },
-    });
+    return json({ error: "Unexpected error", message: GENERIC_ERROR }, 500);
   }
 });

@@ -11,9 +11,12 @@ import {
   Text,
   View,
 } from "react-native";
+import { useAuth } from "@/lib/auth";
+import { generateAndSavePlan } from "@/lib/generatePlan";
+import { isRestDayText, splitPlanIntoDays } from "@/lib/plan";
 import { supabase } from "@/lib/supabase";
 import { getLevel, getLevelProgress, xpToNextLevel } from "@/lib/xp";
-import LogMatchModal from "../LogMatchModal";
+import LogMatchModal from "@/components/LogMatchModal";
 
 // ─── Week strip day type ──────────────────────────────────────────────────────
 
@@ -85,16 +88,6 @@ const detectSessionType = (line: string): string | null => {
   return SESSION_TYPE_KEYS.find((k) => lower.startsWith(k)) || null;
 };
 
-const splitPlanIntoDays = (planText: string): string[] => {
-  const firstDayIdx = planText.search(/Day\s+1\s*:/i);
-  const trimmed = firstDayIdx >= 0 ? planText.slice(firstDayIdx) : planText;
-  return trimmed
-    .replace(/^---+$/gm, "")
-    .split(/(?=Day\s+\d+\s*:)/gi)
-    .map((d) => d.trim())
-    .filter(Boolean);
-};
-
 const parseTodayPlan = (dayText: string, dayNumber: number): TodayPlan => {
   const lines = dayText.split("\n").map((l) => l.trim()).filter(Boolean);
   const titleLine = stripBold(lines[0] || "");
@@ -126,14 +119,7 @@ const parseTodayPlan = (dayText: string, dayNumber: number): TodayPlan => {
   );
   const totalItems = workSessions.reduce((acc, s) => acc + s.items.length, 0);
 
-  // A rest day: theme mentions rest/recovery, or there are no real work items
-  const themeLower = theme.toLowerCase();
-  const themeIsRest =
-    themeLower.includes("rest") || themeLower.includes("recovery");
-  const onlyRestSessions = workSessions.every(
-    (s) => s.type === "rest" || s.type === "active recovery"
-  );
-  const isRestDay = themeIsRest || totalItems === 0 || onlyRestSessions;
+  const isRestDay = isRestDayText(dayText);
 
   return { dayNumber, theme, sessions, totalItems, isRestDay };
 };
@@ -337,13 +323,14 @@ export default function HomeScreen() {
     duration?: string;
   }>();
 
+  const { requestAiConsent } = useAuth();
   const [loading, setLoading] = useState(true);
   const [firstName, setFirstName] = useState("there");
   const [today, setToday] = useState<TodayPlan | null>(null);
   const [todayDayText, setTodayDayText] = useState("");
   const [weekProgress, setWeekProgress] = useState({ completed: 0, total: 7 });
   const [weekDays, setWeekDays] = useState<WeekDay[]>([]);
-  const [showCompletionBanner, setShowCompletionBanner] = useState(false);
+  const [loadError, setLoadError] = useState(false);
   const [completedDuration, setCompletedDuration] = useState(0);
   const [completedToday, setCompletedToday] = useState(false);
   const [currentPlanDay, setCurrentPlanDay] = useState(1);
@@ -358,8 +345,6 @@ export default function HomeScreen() {
   const [logMatchVisible, setLogMatchVisible] = useState(false);
 
   // ── Day-swap feature state ──
-  const [rawPlan, setRawPlan] = useState("");                 // full current_plan text
-  const [planCreatedAt, setPlanCreatedAt] = useState("");     // for date mapping
   const [restDayNumbers, setRestDayNumbers] = useState<number[]>([]); // which days are rest
   const [completedDayNums, setCompletedDayNums] = useState<number[]>([]); // locked days
   const [swapModalVisible, setSwapModalVisible] = useState(false);
@@ -371,23 +356,22 @@ export default function HomeScreen() {
     useCallback(() => {
       loadHomeData();
       if (completedWorkout === "true") {
-        setShowCompletionBanner(true);
         setCompletedDuration(parseInt(duration || "0"));
       }
     }, [completedWorkout, duration])
   );
 
   const loadHomeData = async () => {
-    setLoading(true);
     const { data: userData } = await supabase.auth.getUser();
-    if (!userData.user) { setLoading(false); return; }
+    if (!userData.user) { setLoadError(true); setLoading(false); return; }
 
-    const { data } = await supabase
+    const { data, error: profileError } = await supabase
       .from("profiles")
       .select("first_name, current_plan, plan_created_at, days_per_week, xp, last_adjustment")
       .eq("id", userData.user.id)
       .maybeSingle();
 
+    setLoadError(!!profileError);
     if (data) {
       setFirstName(data.first_name || "there");
       setXp(data.xp || 0);
@@ -411,13 +395,11 @@ export default function HomeScreen() {
 
       if (data.current_plan && data.plan_created_at) {
         const allDays = splitPlanIntoDays(data.current_plan);
-        setRawPlan(data.current_plan);
-        setPlanCreatedAt(data.plan_created_at);
 
         // ── Current plan workouts (for week strip + Workouts This Week) ──
         const { data: completedWorkouts } = await supabase
           .from("workouts")
-          .select("day_number")
+          .select("day_number, completed_at")
           .eq("user_id", userData.user.id)
           .not("completed_at", "is", null)
           .gte("completed_at", new Date(data.plan_created_at).toISOString());
@@ -440,14 +422,10 @@ export default function HomeScreen() {
         // until the calendar rolls over.
         const todayStart = new Date();
         todayStart.setHours(0, 0, 0, 0);
-        const { data: todayWorkouts } = await supabase
-          .from("workouts")
-          .select("day_number")
-          .eq("user_id", userData.user.id)
-          .not("completed_at", "is", null)
-          .gte("completed_at", todayStart.toISOString());
-
-        const completedTodayDayNumbers = (todayWorkouts || []).map((w) => w.day_number);
+        // Only this plan counts: a new plan made after training today starts fresh.
+        const completedTodayDayNumbers = (completedWorkouts || [])
+          .filter((w) => new Date(w.completed_at) >= todayStart)
+          .map((w) => w.day_number);
         const didCompleteToday = completedTodayDayNumbers.length > 0;
         setCompletedToday(didCompleteToday);
 
@@ -548,9 +526,7 @@ export default function HomeScreen() {
 
         // ── Count only trainable (non-rest) days for progress ──
         const trainableDayNumbers = new Set(
-          parsedWeekDays
-            .filter((d) => d.primarySession !== "rest" && d.primarySession !== "active recovery")
-            .map((d) => d.dayNumber)
+          parsedWeekDays.filter((d) => !restDaySet.has(d.dayNumber)).map((d) => d.dayNumber)
         );
         const totalTrainable = trainableDayNumbers.size || 1;
 
@@ -575,40 +551,14 @@ export default function HomeScreen() {
   };
 
   const handleRegenerate = async () => {
-    setRegenerating(true);
     setRegenError("");
+    if (!(await requestAiConsent())) return;
+    setRegenerating(true);
     try {
-      const { data: userData } = await supabase.auth.getUser();
-      if (!userData.user) throw new Error("Not logged in");
-
-      const { data: profile } = await supabase
-        .from("profiles")
-        .select("*")
-        .eq("id", userData.user.id)
-        .single();
-
-      if (!profile) throw new Error("Profile not found");
-
-      const { data, error } = await supabase.functions.invoke("generate-plan", {
-        body: { profile: { ...profile, user_id: userData.user.id } },
-      });
-
-      if (error || !data?.plan) throw new Error("Failed to generate plan");
-
-      await supabase
-        .from("profiles")
-        .update({
-          current_plan: data.plan,
-          plan_created_at: new Date().toISOString(),
-        })
-        .eq("id", userData.user.id);
-
-      setAllDaysCompleted(false);
-      setShowCompletionBanner(false);
+      await generateAndSavePlan();
       await loadHomeData();
-    } catch (e: any) {
-      setRegenError("Something went wrong. Please try again.");
-      console.error(e);
+    } catch (e) {
+      setRegenError(e instanceof Error ? e.message : "Something went wrong. Please try again.");
     } finally {
       setRegenerating(false);
     }
@@ -654,7 +604,13 @@ export default function HomeScreen() {
       if (!userData.user) throw new Error("Not logged in");
 
       // Split plan into chunks, each starting with "Day N:".
-      const chunks = splitPlanIntoDays(rawPlan);
+      const { data: latest, error: latestError } = await supabase
+        .from("profiles")
+        .select("current_plan")
+        .eq("id", userData.user.id)
+        .maybeSingle();
+      if (latestError || !latest?.current_plan) throw new Error("Couldn't load the plan");
+      const chunks = splitPlanIntoDays(latest.current_plan);
       // chunks[i] corresponds to day (i+1). Guard indexes.
       const wIdx = workoutDay - 1;
       const rIdx = restDay - 1;
@@ -682,7 +638,7 @@ export default function HomeScreen() {
       // Slot wIdx keeps "Day {workoutDay}" but now shows the REST content.
       // Slot rIdx keeps "Day {restDay}" but now shows the WORKOUT content.
       const renumber = (header: string, slotDay: number): string =>
-        header.replace(/^Day\s+\d+/i, `Day ${slotDay}`);
+        header.replace(/Day\s+\d+/i, `Day ${slotDay}`);
 
       chunks[wIdx] = `${renumber(rHeader, workoutDay)}\n${rBody}`.trimEnd();
       chunks[rIdx] = `${renumber(wHeader, restDay)}\n${wBody}`.trimEnd();
@@ -739,12 +695,12 @@ export default function HomeScreen() {
       <Text style={styles.subheading}>Ready to train?</Text>
 
       {/* ── Workout completion banner (hidden when week is done) ── */}
-      {(showCompletionBanner || completedToday) && !allDaysCompleted && (
+      {completedToday && !allDaysCompleted && (
         <View style={styles.completionBanner}>
           <Text style={styles.completionBannerTitle}>Workout Complete! 🎉</Text>
           <Text style={styles.completionBannerSub}>
             {completedDuration > 0
-              ? `You trained for ${Math.round(completedDuration / 60)} min. Great work!`
+              ? `You trained for ${Math.max(1, Math.round(completedDuration / 60))} min. Great work!`
               : "You already crushed today's workout. Rest up!"}
           </Text>
         </View>
@@ -758,7 +714,7 @@ export default function HomeScreen() {
           </View>
           <Text style={styles.weekCompleteTitle}>Week Complete! 🏆</Text>
           <Text style={styles.weekCompleteSub}>
-            You crushed all 7 days. Your feedback has been logged — time to level up with a new plan.
+            You finished every workout this week. Your feedback has been logged — time to level up with a new plan.
           </Text>
           {regenError ? (
             <Text style={styles.regenError}>{regenError}</Text>
@@ -788,7 +744,7 @@ export default function HomeScreen() {
           </View>
           <Text style={styles.restDayTitle}>Rest Day</Text>
           <Text style={styles.restDaySub}>
-            {today.theme || "Take it easy today — recovery is part of the plan. Come back tomorrow refreshed."}
+            {today.theme || "Take it easy today. Recovery is part of the plan."}
           </Text>
         </View>
       ) : today ? (
@@ -811,8 +767,17 @@ export default function HomeScreen() {
       ) : (
         <View style={styles.noPlanCard}>
           <Text style={styles.noPlanText}>
-            No plan found. Head to the Plan tab to generate your 7-day program.
+            {loadError
+              ? "We couldn't load your plan. Check your connection and try again."
+              : "No plan yet. Head to the Plan tab to generate your 7-day program."}
           </Text>
+          <Pressable
+            accessibilityRole="button"
+            style={styles.noPlanBtn}
+            onPress={() => (loadError ? loadHomeData() : router.push("/plan"))}
+          >
+            <Text style={styles.noPlanBtnText}>{loadError ? "Try Again" : "Go to Plan"}</Text>
+          </Pressable>
         </View>
       )}
 
@@ -850,7 +815,7 @@ export default function HomeScreen() {
       {weekDays.length > 0 && <WeekStrip days={weekDays} onDayPress={(day) => setPreviewDay(day)} />}
 
       <View style={styles.statsRow}>
-        <StatCard label="Overall Day" value={`${totalWorkoutsCompleted + 1}`} />
+        <StatCard label="Total Workouts" value={`${totalWorkoutsCompleted}`} />
         <StatCard label="Day This Week" value={`${currentPlanDay} / 7`} />
         <StatCard label="Workouts This Week" value={`${weekProgress.completed} / ${weekProgress.total}`} />
       </View>
@@ -903,7 +868,7 @@ export default function HomeScreen() {
       </LinearGradient>
 
       {/* ── AI adjustment detail modal ── */}
-      <Modal visible={adjustmentModalVisible} transparent animationType="slide">
+      <Modal visible={adjustmentModalVisible} transparent animationType="slide" onRequestClose={closeAdjustmentModal}>
         <View style={styles.adjustModalOverlay}>
           <View style={styles.adjustModalSheet}>
             <View style={styles.adjustModalHeader}>
@@ -934,7 +899,7 @@ export default function HomeScreen() {
       </Modal>
 
       {/* ── Week day preview modal ── */}
-      <Modal visible={previewDay !== null} transparent animationType="slide">
+      <Modal visible={previewDay !== null} transparent animationType="slide" onRequestClose={() => setPreviewDay(null)}>
         <View style={styles.previewModalOverlay}>
           <Pressable style={{ flex: 1 }} onPress={() => setPreviewDay(null)} />
           <View style={styles.previewModalSheet}>
@@ -1004,7 +969,7 @@ export default function HomeScreen() {
       </Modal>
 
       {/* ── Swap picker modal: choose which rest day to move the workout into ── */}
-      <Modal visible={swapModalVisible} transparent animationType="slide">
+      <Modal visible={swapModalVisible} transparent animationType="slide" onRequestClose={() => setSwapModalVisible(false)}>
         <View style={styles.previewModalOverlay}>
           <Pressable style={{ flex: 1 }} onPress={() => setSwapModalVisible(false)} />
           <View style={styles.previewModalSheet}>
@@ -1050,10 +1015,14 @@ export default function HomeScreen() {
       </Modal>
 
       {/* ── Swap confirmation toast ── */}
-      <Modal visible={swapConfirmation !== ""} transparent animationType="fade">
+      <Modal visible={swapConfirmation !== ""} transparent animationType="fade" onRequestClose={() => setSwapConfirmation("")}>
         <Pressable style={styles.confirmOverlay} onPress={() => setSwapConfirmation("")}>
           <View style={styles.confirmCard}>
-            <MaterialCommunityIcons name="check-circle" size={28} color="#4ade80" />
+            <MaterialCommunityIcons
+              name={swapConfirmation.startsWith("Done") ? "check-circle" : "alert-circle"}
+              size={28}
+              color={swapConfirmation.startsWith("Done") ? "#4ade80" : "#f87171"}
+            />
             <Text style={styles.confirmText}>{swapConfirmation}</Text>
             <Pressable style={styles.confirmBtn} onPress={() => setSwapConfirmation("")}>
               <Text style={styles.confirmBtnText}>Got it</Text>
@@ -1082,6 +1051,8 @@ const TEXT_PRIMARY = "#ffffff";
 const TEXT_MUTED = "#888888";
 
 const styles = StyleSheet.create({
+  noPlanBtn: { backgroundColor: GREEN, borderRadius: 50, paddingVertical: 12, paddingHorizontal: 24, alignSelf: "center", marginTop: 16 },
+  noPlanBtnText: { color: "#000", fontSize: 15, fontWeight: "700" },
   scroll: { flex: 1, backgroundColor: BG },
   scrollContent: { padding: 24, paddingTop: 70, paddingBottom: 120 },
   centered: { flex: 1, backgroundColor: BG, justifyContent: "center", alignItems: "center" },

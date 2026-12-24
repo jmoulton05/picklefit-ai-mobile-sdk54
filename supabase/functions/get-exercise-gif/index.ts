@@ -1,104 +1,63 @@
-import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+// Returns an exercise GIF from ExerciseDB so the RapidAPI key stays on the server.
+// GET ?exerciseId=<exercises.exercise_id>, with a signed-in user's access token.
+import { createClient } from "jsr:@supabase/supabase-js@2";
+
+// Browsers need these to load the image with an Authorization header.
+const CORS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, OPTIONS",
+  "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info",
+};
+
+const fail = (status: number, error: string) =>
+  new Response(JSON.stringify({ error }), {
+    status,
+    headers: { ...CORS, "Content-Type": "application/json", "Cache-Control": "no-store" },
+  });
 
 Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
+  if (req.method !== "GET") return fail(405, "Method not allowed");
+
   try {
-    const { name } = await req.json();
-
-    const apiKey = Deno.env.get("RAPIDAPI_KEY");
-    if (!apiKey) {
-      return new Response(JSON.stringify({ error: "Missing RAPIDAPI_KEY" }), {
-        status: 500,
-        headers: { "Content-Type": "application/json" },
-      });
+    const rapidKey = Deno.env.get("RAPIDAPI_KEY");
+    const supabaseUrl = Deno.env.get("SUPABASE_URL");
+    const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+    if (!rapidKey || !supabaseUrl || !serviceRoleKey) {
+      return fail(500, "Missing required environment secrets.");
     }
 
-    if (!name) {
-      return new Response(JSON.stringify({ gifUrl: null }), {
-        headers: { "Content-Type": "application/json" },
-      });
-    }
+    // Require a real user, so the public app key alone can't use up the quota.
+    const token = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "");
+    if (!token) return fail(401, "Unauthorized");
+    const supabase = createClient(supabaseUrl, serviceRoleKey);
+    const { data, error } = await supabase.auth.getUser(token);
+    if (error || !data.user) return fail(401, "Unauthorized");
 
-    const clean = name
-      .toLowerCase()
-      .replace(/\(.*?\)/g, "")
-      .replace(/\b(barbell|dumbbell|cable|machine|weighted|banded|single leg|single arm|bulgarian|romanian|sumo|goblet|overhead|incline|decline|flat|seated|standing|lying|alternating|db|bb|rdls?|hiit|amrap)\b/g, "")
-      .replace(/[^a-z0-9 ]/g, "")
-      .replace(/\s+/g, " ")
-      .trim();
+    const exerciseId = new URL(req.url).searchParams.get("exerciseId") ?? "";
+    if (!/^[A-Za-z0-9_-]{1,32}$/.test(exerciseId)) return fail(400, "Invalid exerciseId");
 
-    const singularize = (w: string) => {
-      if (w.endsWith("lunges")) return "lunge";
-      if (w.endsWith("squats")) return "squat";
-      if (w.endsWith("curls")) return "curl";
-      if (w.endsWith("raises")) return "raise";
-      if (w.endsWith("presses")) return "press";
-      if (w.endsWith("rows")) return "row";
-      if (w.endsWith("flyes") || w.endsWith("flys")) return "fly";
-      if (w.endsWith("s") && w.length > 4) return w.slice(0, -1);
-      return w;
-    };
-
-    const words = clean.split(" ").filter(Boolean);
-    const queries = [
-      clean,
-      words.slice(-2).join(" "),
-      singularize(words[words.length - 1]),
-    ]
-      .map(singularize)
-      .filter((q, i, arr) => q && q.length > 2 && arr.indexOf(q) === i);
-
-    console.log("Original:", name);
-    console.log("Queries:", queries.join(" | "));
-
-    const tryFetch = async (q: string): Promise<string | null> => {
-      const res = await fetch(
-        `https://exercisedb.p.rapidapi.com/exercises/name/${encodeURIComponent(q)}?limit=1&offset=0`,
-        {
-          headers: {
-            "x-rapidapi-host": "exercisedb.p.rapidapi.com",
-            "x-rapidapi-key": apiKey,
-          },
-        }
-      );
-      if (!res.ok) return null;
-      const data = await res.json();
-      if (!data?.[0]) return null;
-
-      const exercise = data[0];
-      console.log("Matched:", exercise.name, "ID:", exercise.id);
-
-      // Follow redirect to get the final GIF URL
-      const cdnUrl = `https://v2.exercisedb.io/image/${exercise.id}`;
-      try {
-        const gifRes = await fetch(cdnUrl, { redirect: "follow" });
-        console.log("CDN status:", gifRes.status, "Final URL:", gifRes.url);
-        if (gifRes.ok) {
-          // Return the final resolved URL after redirects
-          return gifRes.url;
-        }
-      } catch (e) {
-        console.log("CDN fetch error:", String(e));
+    const image = await fetch(
+      `https://exercisedb.p.rapidapi.com/image?exerciseId=${exerciseId}&resolution=360`,
+      {
+        headers: {
+          "x-rapidapi-host": "exercisedb.p.rapidapi.com",
+          "x-rapidapi-key": rapidKey,
+        },
+        signal: AbortSignal.timeout(15000),
       }
-
-      return null;
-    };
-
-    let gifUrl: string | null = null;
-    for (const q of queries) {
-      gifUrl = await tryFetch(q);
-      if (gifUrl) break;
+    );
+    const contentType = image.headers.get("Content-Type") ?? "";
+    if (!image.ok || !contentType.startsWith("image/")) {
+      console.log("ExerciseDB image error:", image.status, "exerciseId:", exerciseId);
+      return fail(image.status === 404 ? 404 : 502, "Image unavailable");
     }
 
-    console.log("Final GIF URL:", gifUrl);
-    return new Response(JSON.stringify({ gifUrl: gifUrl ?? null }), {
-      headers: { "Content-Type": "application/json" },
+    return new Response(image.body, {
+      headers: { ...CORS, "Content-Type": contentType, "Cache-Control": "private, max-age=604800" },
     });
-
   } catch (error) {
-    console.log("Error:", String(error));
-    return new Response(JSON.stringify({ gifUrl: null, error: String(error) }), {
-      status: 500,
-      headers: { "Content-Type": "application/json" },
-    });
+    console.log("get-exercise-gif error:", String(error));
+    return fail(502, "Image unavailable");
   }
 });

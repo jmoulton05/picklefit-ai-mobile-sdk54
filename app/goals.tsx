@@ -1,7 +1,9 @@
 import { router } from "expo-router";
 import { useState } from "react";
-import { Pressable, ScrollView, Text, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import { Dropdown, MultiSelect } from "react-native-element-dropdown";
+import { BackButton, FormMessage, FormScreen, Heading, pickerStyles, PrimaryButton } from "@/components/form";
+import { useAuth } from "@/lib/auth";
 import { supabase } from "@/lib/supabase";
 
 const PICKLE_OPTIONS = [
@@ -40,7 +42,9 @@ export default function GoalsScreen() {
   const [goal, setGoal] = useState<string | null>(null);
   const [pickleFocus, setPickleFocus] = useState<string[]>([]);
   const [fitnessFocus, setFitnessFocus] = useState<string[]>([]);
-  const [errorMessage, setErrorMessage] = useState("");
+  const { session } = useAuth();
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
 
   const allPickleSelected = pickleFocus.length === PICKLE_OPTIONS.length;
   const allFitnessSelected = fitnessFocus.length === FITNESS_OPTIONS.length;
@@ -53,29 +57,31 @@ export default function GoalsScreen() {
     setFitnessFocus(allFitnessSelected ? [] : FITNESS_OPTIONS.map((o) => o.value));
   };
 
-  const multiSelectStyle = { backgroundColor: "#1a1a1a", borderRadius: 16, padding: 16 };
-  const containerStyle = { backgroundColor: "#1a1a1a", borderRadius: 16, borderWidth: 0, overflow: "hidden" as const };
+  const next = async () => {
+    if (!goal || pickleFocus.length === 0 || fitnessFocus.length === 0) {
+      setError("Please choose a goal and at least one focus area of each kind.");
+      return;
+    }
+    setError("");
+    setSaving(true);
+    const { error: saveError } = await supabase
+      .from("profiles")
+      .update({ goal, pickle_focus_area: pickleFocus, fit_focus_area: fitnessFocus })
+      .eq("id", session!.user.id);
+    setSaving(false);
+    if (saveError) {
+      setError("We couldn't save that. Check your connection and try again.");
+      return;
+    }
+    router.push("/injuries-equipment");
+  };
 
   return (
-    <ScrollView
-      style={{ flex: 1, backgroundColor: "#0f0f0f" }}
-      contentContainerStyle={{ padding: 24, paddingTop: 70 }}
-    >
-      {/* Back button */}
-      <Pressable onPress={() => router.back()} style={{ marginBottom: 20 }}>
-        <Text style={{ color: "#22c55e", fontSize: 16, fontWeight: "600" }}>← Back</Text>
-      </Pressable>
+    <FormScreen>
+      <BackButton />
+      <Heading title="Set Your Goals" subtitle="Your plan will be built around these." />
 
-      <View>
-        <Text style={{ color: "#ffffff", fontSize: 34, fontWeight: "bold" }}>
-          Set Your Goals
-        </Text>
-        <Text style={{ color: "#aaa", fontSize: 16, marginTop: 10, lineHeight: 22 }}>
-          Define your objectives and track your progress.
-        </Text>
-      </View>
-
-      <View style={{ marginTop: 24, gap: 18 }}>
+      <View style={{ gap: 18 }}>
         {/* Overall goal */}
         <Dropdown
           data={[
@@ -89,13 +95,7 @@ export default function GoalsScreen() {
           placeholder="Select an overall goal"
           value={goal}
           onChange={(item) => setGoal(item.value)}
-          style={multiSelectStyle}
-          containerStyle={containerStyle}
-          itemContainerStyle={{ backgroundColor: "#1a1a1a" }}
-          itemTextStyle={{ color: "#777", fontSize: 16 }}
-          activeColor="#22c55e"
-          placeholderStyle={{ color: "#777", fontSize: 16 }}
-          selectedTextStyle={{ color: "#ffffff", fontSize: 16 }}
+          {...pickerStyles}
         />
 
         {/* Pickleball focus */}
@@ -116,15 +116,9 @@ export default function GoalsScreen() {
             value={pickleFocus}
             onChange={(item) => setPickleFocus(item)}
             flatListProps={flatListProps}
-            style={multiSelectStyle}
-            containerStyle={containerStyle}
-            itemContainerStyle={{ backgroundColor: "#1a1a1a" }}
-            itemTextStyle={{ color: "#777", fontSize: 16 }}
-            activeColor="#22c55e"
-            placeholderStyle={{ color: "#777", fontSize: 16 }}
-            selectedTextStyle={{ color: "#ffffff", fontSize: 16 }}
+            {...pickerStyles}
           />
-          <Text style={{ color: "#555", fontSize: 12, marginTop: 6, marginLeft: 4 }}>
+          <Text style={{ color: "#888", fontSize: 12, marginTop: 6, marginLeft: 4 }}>
             Scroll to see all options
           </Text>
         </View>
@@ -147,70 +141,16 @@ export default function GoalsScreen() {
             value={fitnessFocus}
             onChange={(item) => setFitnessFocus(item)}
             flatListProps={flatListProps}
-            style={multiSelectStyle}
-            containerStyle={containerStyle}
-            itemContainerStyle={{ backgroundColor: "#1a1a1a" }}
-            itemTextStyle={{ color: "#777", fontSize: 16 }}
-            activeColor="#22c55e"
-            placeholderStyle={{ color: "#777", fontSize: 16 }}
-            selectedTextStyle={{ color: "#ffffff", fontSize: 16 }}
+            {...pickerStyles}
           />
-          <Text style={{ color: "#555", fontSize: 12, marginTop: 6, marginLeft: 4 }}>
+          <Text style={{ color: "#888", fontSize: 12, marginTop: 6, marginLeft: 4 }}>
             Scroll to see all options
           </Text>
         </View>
 
-        {errorMessage ? (
-          <Text style={{ color: "#ff4d4d", fontSize: 15, textAlign: "center" }}>
-            {errorMessage}
-          </Text>
-        ) : null}
-
-        <Pressable
-          onPress={async () => {
-            if (!goal || pickleFocus.length === 0 || fitnessFocus.length === 0) {
-              setErrorMessage("Please fill out all fields.");
-              return;
-            }
-
-            const { data: userData, error: userError } = await supabase.auth.getUser();
-
-            if (userError || !userData.user) {
-              setErrorMessage("You must be logged in to continue.");
-              return;
-            }
-
-            const { error } = await supabase
-              .from("profiles")
-              .update({
-                goal,
-                pickle_focus_area: pickleFocus,
-                fit_focus_area: fitnessFocus,
-              })
-              .eq("id", userData.user.id);
-
-            if (error) {
-              setErrorMessage(error.message);
-              return;
-            }
-
-            setErrorMessage("");
-            router.push("/injuries-equipment");
-          }}
-          style={{
-            backgroundColor: "#22c55e",
-            padding: 17,
-            borderRadius: 50,
-            marginTop: 24,
-            alignSelf: "center",
-            width: "50%",
-          }}
-        >
-          <Text style={{ color: "#ffffff", fontSize: 16, fontWeight: "bold", textAlign: "center" }}>
-            Next
-          </Text>
-        </Pressable>
+        <FormMessage error={error} />
+        <PrimaryButton title="Next" onPress={next} loading={saving} />
       </View>
-    </ScrollView>
+    </FormScreen>
   );
 }

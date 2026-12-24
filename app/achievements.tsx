@@ -21,17 +21,6 @@ import {
   type Percentiles,
 } from "@/lib/xp";
 
-// Darken a hex color by a factor (0–1) — used for the level-bar gradient that
-// fades from a deeper shade of the tier color up to the tier color itself.
-const darkenHex = (hex: string, factor = 0.55): string => {
-  const h = hex.replace("#", "");
-  const r = Math.round(parseInt(h.slice(0, 2), 16) * factor);
-  const g = Math.round(parseInt(h.slice(2, 4), 16) * factor);
-  const b = Math.round(parseInt(h.slice(4, 6), 16) * factor);
-  const toHex = (n: number) => n.toString(16).padStart(2, "0");
-  return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
-};
-
 // Normalize the badges column to a real string array (JS array, JSON string, or
 // Postgres literal — all handled).
 const parseBadges = (raw: any): string[] => {

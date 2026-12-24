@@ -3,7 +3,6 @@ import { useRouter } from "expo-router";
 import { useEffect, useState } from "react";
 import {
     ActivityIndicator,
-    Image,
     Linking,
     Modal,
     Pressable,
@@ -14,6 +13,7 @@ import {
     View,
 } from "react-native";
 import YoutubePlayer from "react-native-youtube-iframe";
+import { ExerciseGif } from "@/components/exercise-gif";
 import { supabase } from "@/lib/supabase";
 
 // ─── Helpers (mirrored from WorkoutActiveScreen) ──────────────────────────────
@@ -201,14 +201,9 @@ function ExerciseLibrary() {
 // ─── Exercise Detail (history + GIF demo) ─────────────────────────────────────
 
 function ExerciseDetailModal({ exercise, onClose }: { exercise: ExerciseRow; onClose: () => void }) {
-  const apiKey = process.env.EXPO_PUBLIC_RAPIDAPI_KEY || "";
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [showDemo, setShowDemo] = useState(false);
-
-  const gifUrl = `https://exercisedb.p.rapidapi.com/image?exerciseId=${encodeURIComponent(
-    exercise.exercise_id
-  )}&resolution=360&rapidapi-key=${apiKey}`;
 
   useEffect(() => {
     loadHistory();
@@ -281,7 +276,7 @@ function ExerciseDetailModal({ exercise, onClose }: { exercise: ExerciseRow; onC
   };
 
   return (
-    <Modal visible transparent animationType="slide">
+    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
       <View style={styles.overlay}>
         <Pressable style={{ flex: 1 }} onPress={onClose} />
         <View style={styles.sheet}>
@@ -299,7 +294,7 @@ function ExerciseDetailModal({ exercise, onClose }: { exercise: ExerciseRow; onC
 
           {showDemo && (
             <View style={styles.gifWrap}>
-              <Image source={{ uri: gifUrl }} style={styles.gif} resizeMode="contain" />
+              <ExerciseGif exerciseId={exercise.exercise_id} style={styles.gif} />
             </View>
           )}
 
@@ -483,7 +478,7 @@ function DrillDetailModal({ drill, onClose }: { drill: DrillRow; onClose: () => 
   };
 
   return (
-    <Modal visible transparent animationType="slide">
+    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
       <View style={styles.overlay}>
         <Pressable style={{ flex: 1 }} onPress={onClose} />
         <View style={styles.sheet}>
@@ -559,7 +554,6 @@ const GREEN_DIM = "#14532d";
 const GREEN_BRIGHT = "#4ade80";
 const BG = "#111";
 const SURFACE = "#1a1a1a";
-const SURFACE2 = "#252525";
 const BORDER = "#2a2a2a";
 const TEXT_MUTED = "#888";
 

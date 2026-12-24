@@ -1,6 +1,5 @@
 import { Ionicons } from "@expo/vector-icons";
 import Feather from "@expo/vector-icons/Feather";
-import FontAwesome5 from "@expo/vector-icons/FontAwesome5";
 import MaterialCommunityIcons from "@expo/vector-icons/MaterialCommunityIcons";
 import MaterialIcons from "@expo/vector-icons/MaterialIcons";
 import { router } from "expo-router";
@@ -39,12 +38,12 @@ export default function MoreScreen() {
     setLoggingOut(true);
     // "local" ends this device's session only, not the user's other devices.
     const { error } = await supabase.auth.signOut({ scope: "local" });
+    // On success the root layout notices and shows Log In.
     setLoggingOut(false);
     if (error) {
       Alert.alert("Couldn't log out", "Please check your connection and try again.");
       return;
     }
-    router.replace("/login");
   };
 
   return (
@@ -92,11 +91,6 @@ export default function MoreScreen() {
           icon={<MaterialIcons name="help-outline" size={26} color="#fff" />}
           label="Help"
           onPress={() => router.push("/help")}
-        />
-        <MenuItem
-          icon={<FontAwesome5 name="user-friends" size={22} color="#fff" />}
-          label="Community"
-          onPress={() => router.push("/community")}
         />
         <MenuItem
           icon={<Feather name="lock" size={22} color="#fff" />}

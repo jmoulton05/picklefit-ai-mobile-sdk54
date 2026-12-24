@@ -13,7 +13,18 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { useAuth } from "@/lib/auth";
+import { generateAndSavePlan } from "@/lib/generatePlan";
 import { supabase } from "@/lib/supabase";
+import {
+  normalizeEquipment,
+  parseAge,
+  parseDaysPerWeek,
+  parseDupr,
+  parseHeight,
+  parseWeight,
+  parseWorkoutFrequency,
+} from "@/lib/validation";
 import { BADGES, getLevel, getLevelProgress, xpToNextLevel } from "@/lib/xp";
 
 // Darken a hex color by a factor (0–1) — used to build the level-bar gradient
@@ -128,6 +139,17 @@ const SESSION_LABELS: Record<string, string> = {
   "120+": "120+ minutes",
 };
 
+// Checks for fields typed by hand. Returns the cleaned value or an error.
+const PARSERS: Partial<Record<keyof Profile, (raw: string) => { value?: string | number; error?: string }>> = {
+  first_name: (raw) => (raw.trim() ? { value: raw.trim() } : { error: "Please enter your first name." }),
+  age: parseAge,
+  height: parseHeight,
+  weight: parseWeight,
+  dupr_rating: parseDupr,
+  workout_frequency: parseWorkoutFrequency,
+  days_per_week: parseDaysPerWeek,
+};
+
 // Fields that should trigger a regen prompt when changed
 const REGEN_FIELDS = new Set<keyof Profile>([
   "dupr_rating", "workout_frequency", "days_per_week", "session_length",
@@ -174,6 +196,9 @@ function EditableRow({
             value={editingValue}
             onChangeText={onChangeText}
             keyboardType={keyboardType}
+            accessibilityLabel={label}
+            returnKeyType="done"
+            onSubmitEditing={onSaveField}
             autoFocus
             selectTextOnFocus
           />
@@ -284,7 +309,7 @@ function RegenPromptModal({
   regenerating: boolean;
 }) {
   return (
-    <Modal visible={visible} transparent animationType="fade">
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={onSkip}>
       <View style={styles.modalOverlay}>
         <View style={styles.modalSheet}>
           <Text style={styles.modalTitle}>Regenerate Your Plan?</Text>
@@ -315,7 +340,7 @@ function RegenPromptModal({
 
 export default function ProfileScreen() {
   const router = useRouter();
-  const [profile, setProfile] = useState<Profile | null>(null);
+  const { hasAiConsent, requestAiConsent } = useAuth();
   const [draft, setDraft] = useState<Profile | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -356,7 +381,6 @@ export default function ProfileScreen() {
         })()
       : null;
 
-    setProfile(profileFields);
     setDraft(profileFields ? { ...profileFields } : null);
 
     if (userData.user.created_at) {
@@ -385,8 +409,12 @@ export default function ProfileScreen() {
 
   const handleSaveField = () => {
     if (!editingField || !draft) return;
-    const updated = { ...draft, [editingField]: editingValue };
-    setDraft(updated);
+    const parsed = PARSERS[editingField]?.(editingValue) ?? { value: editingValue.trim() };
+    if (parsed.error) {
+      Alert.alert("Please check that", parsed.error);
+      return;
+    }
+    setDraft({ ...draft, [editingField]: parsed.value });
     setChangedFields((prev) => new Set([...prev, editingField]));
     setEditingField(null);
     setEditingValue("");
@@ -396,9 +424,14 @@ export default function ProfileScreen() {
   const handleToggle = (field: keyof Profile, val: string) => {
     if (!draft) return;
     const current = (draft[field] as string[]) || [];
-    const updated = current.includes(val)
+    const toggled = current.includes(val)
       ? current.filter((v) => v !== val)
       : [...current, val];
+    if (toggled.length === 0) {
+      Alert.alert("Choose at least one", "Select another option before removing this one.");
+      return;
+    }
+    const updated = field === "equipment" ? normalizeEquipment(current, toggled) : toggled;
     setDraft({ ...draft, [field]: updated });
     setChangedFields((prev) => new Set([...prev, field]));
   };
@@ -427,7 +460,6 @@ export default function ProfileScreen() {
       Alert.alert("Error", "Failed to save changes. Please try again.");
       return;
     }
-    setProfile({ ...draft });
     const needsRegen = [...changedFields].some((f) => REGEN_FIELDS.has(f));
     setChangedFields(new Set());
     if (needsRegen) {
@@ -437,36 +469,19 @@ export default function ProfileScreen() {
 
   // ── Regenerate plan ──
   const handleRegenerate = async () => {
+    if (!hasAiConsent) {
+      // The consent card sits behind this prompt, so close it while they decide.
+      setShowRegenModal(false);
+      if (!(await requestAiConsent())) return;
+      setShowRegenModal(true);
+    }
     setRegenerating(true);
     try {
-      const { data: fullProfile } = await supabase
-        .from("profiles")
-        .select("*")
-        .eq("id", userId)
-        .single();
-
-      const { data, error } = await supabase.functions.invoke("generate-plan", {
-        body: { profile: { ...fullProfile, user_id: userId } },
-      });
-
-      // generate-plan returns a friendly `message` on a handled failure
-      // (e.g. Gemini high demand). Surface it instead of a generic error.
-      if (error || !data?.plan) {
-        const friendly =
-          data?.message ||
-          "Failed to generate plan. Please try again in a moment.";
-        Alert.alert("Couldn't generate plan", friendly);
-        return;
-      }
-
-      await supabase
-        .from("profiles")
-        .update({ current_plan: data.plan, plan_created_at: new Date().toISOString() })
-        .eq("id", userId);
-
+      await generateAndSavePlan();
       setShowRegenModal(false);
+      Alert.alert("Your new plan is ready", "You'll find it in the Plan tab.");
     } catch (e) {
-      Alert.alert("Couldn't generate plan", "Something went wrong. Please try again in a moment.");
+      Alert.alert("Couldn't create your plan", e instanceof Error ? e.message : "Please try again in a moment.");
     } finally {
       setRegenerating(false);
     }
@@ -686,7 +701,7 @@ export default function ProfileScreen() {
           <EditableRow
             label="Current Workout Freq."
             field="workout_frequency"
-            displayValue={draft.workout_frequency ? `${draft.workout_frequency}` : ""}
+            displayValue={draft.workout_frequency != null ? `${draft.workout_frequency}` : ""}
             editingField={editingField}
             editingValue={editingValue}
             onEdit={handleEdit}
