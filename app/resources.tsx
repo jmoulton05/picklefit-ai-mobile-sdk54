@@ -1,8 +1,8 @@
 import { useRouter } from "expo-router";
-import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { openLink } from "@/lib/open-link";
 
-// ─── Placeholder brand data ───────────────────────────────────────────────────
-// Replace with real data from Supabase when ready
+// ─── Brands ───────────────────────────────────────────────────────────────────
 
 const CATEGORIES = [
   {
@@ -57,7 +57,7 @@ function BrandCard({
   return (
     <Pressable
       style={styles.brandCard}
-      onPress={() => Linking.openURL(url)}
+      onPress={() => openLink(url)}
     >
       <View style={styles.brandCardLeft}>
         <Text style={styles.brandName}>{name}</Text>
@@ -89,14 +89,6 @@ export default function ResourcesScreen() {
         Gear up with the best pickleball brands and equipment.
       </Text>
 
-      {/* Coming soon banner */}
-      <View style={styles.comingSoonBanner}>
-        <Text style={styles.comingSoonTitle}>🚀 More coming soon</Text>
-        <Text style={styles.comingSoonText}>
-          We're partnering with top pickleball brands to bring you exclusive deals and gear recommendations tailored to your game.
-        </Text>
-      </View>
-
       {/* Categories */}
       {CATEGORIES.map((category, i) => (
         <View key={i}>
@@ -116,6 +108,9 @@ export default function ResourcesScreen() {
           </View>
         </View>
       ))}
+      <Text style={styles.disclaimer}>
+        Links open each brand&apos;s own website. PickleFit isn&apos;t affiliated with or paid by these brands.
+      </Text>
     </ScrollView>
   );
 }
@@ -123,8 +118,6 @@ export default function ResourcesScreen() {
 // ─── Styles ───────────────────────────────────────────────────────────────────
 
 const GREEN = "#22c55e";
-const GREEN_DIM = "#14532d";
-const GREEN_BRIGHT = "#4ade80";
 const BG = "#111";
 const SURFACE = "#1a1a1a";
 const BORDER = "#2a2a2a";
@@ -132,6 +125,7 @@ const TEXT_PRIMARY = "#ffffff";
 const TEXT_MUTED = "#888888";
 
 const styles = StyleSheet.create({
+  disclaimer: { color: TEXT_MUTED, fontSize: 12, lineHeight: 18, textAlign: "center", marginTop: 8 },
   scroll: { flex: 1, backgroundColor: BG },
   scrollContent: { padding: 20, paddingTop: 70, paddingBottom: 120 },
 
@@ -142,16 +136,6 @@ const styles = StyleSheet.create({
   subheading: { color: TEXT_MUTED, fontSize: 16, lineHeight: 22, marginBottom: 24 },
 
   // Coming soon banner
-  comingSoonBanner: {
-    backgroundColor: "#0d1f0d",
-    borderRadius: 16,
-    padding: 16,
-    marginBottom: 28,
-    borderWidth: 1,
-    borderColor: GREEN,
-  },
-  comingSoonTitle: { color: GREEN_BRIGHT, fontSize: 15, fontWeight: "700", marginBottom: 6 },
-  comingSoonText: { color: "#86efac", fontSize: 13, lineHeight: 20 },
 
   // Category
   categoryHeader: {

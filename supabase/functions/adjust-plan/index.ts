@@ -10,7 +10,9 @@
 // Requires a `last_adjustment` jsonb column on the profiles table.
 // ─────────────────────────────────────────────────────────────────────────────
 
-import { createClient } from "jsr:@supabase/supabase-js@2";
+import { drillTagsFor, pickDrills, safeDupr } from "../_shared/drills.ts";
+import { askGemini } from "../_shared/gemini.ts";
+import { CORS, getCaller, json } from "../_shared/http.ts";
 
 // ── Config you can tweak ──────────────────────────────────────────────────────
 const DRY_RUN = false;         // live — actually writes the adjusted plan
@@ -31,37 +33,29 @@ const FOCUS_LABELS: Record<string, string> = {
 };
 const labelFor = (key: string) => FOCUS_LABELS[key] || key;
 
+// The app splits the plan on "Day N:" headers and "---", so a rewritten day must
+// start with its own header, contain no other day, and still have exercises.
+const normalizeDay = (raw: unknown, day: number, original: string): string | null => {
+  if (typeof raw !== "string") return null;
+  let text = raw.replace(/^\s*(---+|===.*===)\s*$/gm, "").replace(/\*\*/g, "").trim();
+  if (!/^Day\s+\d+\s*:/i.test(text)) text = `${original.split("\n")[0].trim()}\n${text}`;
+  if ((text.match(/Day\s+\d+\s*:/gi) ?? []).length !== 1) return null;
+  if (!/^\s*[-•*]\s*\S/m.test(text)) return null;
+  return text.replace(/Day\s+\d+\s*:/i, `Day ${day}:`);
+};
+
 Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
+
   try {
     // ── SETUP ────────────────────────────────────────────────────────────────
-    const apiKey = Deno.env.get("GEMINI_API_KEY");
-    const supabaseUrl = Deno.env.get("SUPABASE_URL");
-    const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+    if (!Deno.env.get("GEMINI_API_KEY")) return json({ error: "Missing GEMINI_API_KEY." }, 500);
 
-    if (!apiKey || !supabaseUrl || !serviceRoleKey) {
-      return new Response(
-        JSON.stringify({ error: "Missing required environment secrets." }),
-        { status: 500, headers: { "Content-Type": "application/json" } }
-      );
-    }
+    const { supabase, user } = await getCaller(req);
+    if (!user) return json({ error: "Unauthorized" }, 401);
+    if (!user.user_metadata?.ai_consent_at) return json({ adjusted: false, message: "AI coaching is off." });
 
-    const supabase = createClient(supabaseUrl, serviceRoleKey);
-
-    // ─── Verify the caller ─────────────────────────────────────────────────────
-    // The service role key bypasses RLS, so the user ID must come from the
-    // caller's verified token and never from the request body.
-    const token = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "");
-    const { data: authData, error: authError } = token
-      ? await supabase.auth.getUser(token)
-      : { data: { user: null }, error: null };
-    if (authError || !authData.user) {
-      return new Response(
-        JSON.stringify({ error: "Unauthorized" }),
-        { status: 401, headers: { "Content-Type": "application/json" } }
-      );
-    }
-
-    const user_id = authData.user.id;
+    const user_id = user.id;
     console.log("adjust-plan called for user:", user_id, "DRY_RUN:", DRY_RUN);
 
     // ── GATHER ─────────────────────────────────────────────────────────────────
@@ -72,20 +66,14 @@ Deno.serve(async (req) => {
       .maybeSingle();
 
     if (profileError || !profile) {
-      return new Response(
-        JSON.stringify({ error: "Could not load profile.", adjusted: false }),
-        { status: 200, headers: { "Content-Type": "application/json" } }
-      );
+      return json({ error: "Could not load profile.", adjusted: false });
     }
     if (!profile.current_plan || !profile.plan_created_at) {
-      return new Response(
-        JSON.stringify({ adjusted: false, message: "No active plan to adjust." }),
-        { status: 200, headers: { "Content-Type": "application/json" } }
-      );
+      return json({ adjusted: false, message: "No active plan to adjust." });
     }
 
     const dayChunks = profile.current_plan
-      .split("---")
+      .split(/^\s*---+\s*$/m)
       .map((chunk: string) => chunk.trim())
       .filter(Boolean);
 
@@ -110,11 +98,10 @@ Deno.serve(async (req) => {
     });
 
     if (upcoming.length === 0) {
-      return new Response(
-        JSON.stringify({ adjusted: false, message: "No upcoming days to adjust." }),
-        { status: 200, headers: { "Content-Type": "application/json" } }
-      );
+      return json({ adjusted: false, message: "No upcoming days to adjust." });
     }
+
+    const dupr = safeDupr(profile.dupr_rating);
 
     const { data: recentFeedback } = await supabase
       .from("workout_feedback")
@@ -186,19 +173,11 @@ Deno.serve(async (req) => {
     const { data: drills } = await supabase
       .from("drills")
       .select("name, category, focus_areas, description, difficulty_min_dupr, difficulty_max_dupr")
-      .or("difficulty_min_dupr.is.null,difficulty_min_dupr.lte." + profile.dupr_rating)
-      .or("difficulty_max_dupr.is.null,difficulty_max_dupr.gte." + profile.dupr_rating)
-      .limit(50);
+      .or("difficulty_min_dupr.is.null,difficulty_min_dupr.lte." + dupr)
+      .or("difficulty_max_dupr.is.null,difficulty_max_dupr.gte." + dupr)
+      .limit(200);
 
-    const filteredDrills = (drills || [])
-      .filter((drill) => {
-        const drillFocus = drill.focus_areas || [];
-        return (
-          userFocusAreas.length === 0 ||
-          drillFocus.some((f: string) => userFocusAreas.includes(f))
-        );
-      })
-      .slice(0, 20);
+    const filteredDrills = pickDrills<any>(drills || [], userFocusAreas, 20);
 
     const drillLibraryText =
       filteredDrills.length > 0
@@ -216,9 +195,9 @@ Deno.serve(async (req) => {
       const { data: weaknessDrills } = await supabase
         .from("drills")
         .select("name, focus_areas, description, difficulty_min_dupr, difficulty_max_dupr")
-        .contains("focus_areas", [weaknessArea])
-        .or("difficulty_min_dupr.is.null,difficulty_min_dupr.lte." + profile.dupr_rating)
-        .or("difficulty_max_dupr.is.null,difficulty_max_dupr.gte." + profile.dupr_rating)
+        .overlaps("focus_areas", drillTagsFor([weaknessArea]))
+        .or("difficulty_min_dupr.is.null,difficulty_min_dupr.lte." + dupr)
+        .or("difficulty_max_dupr.is.null,difficulty_max_dupr.gte." + dupr)
         .limit(15);
 
       weaknessDrillsText =
@@ -327,57 +306,29 @@ RESPOND WITH ONLY THIS JSON (no other text):
 
 If no changes are needed, return: { "adjustments": [] }`;
 
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: systemInstruction }] },
-          contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-          generationConfig: {
-            temperature: 0.2,
-            topP: 0.9,
-            maxOutputTokens: 8192,
-            responseMimeType: "application/json",
-          },
-        }),
-      }
-    );
-
-    const data = await response.json();
-    if (!response.ok) {
-      console.log("Gemini error:", JSON.stringify(data));
-      return new Response(JSON.stringify({ error: data, adjusted: false }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-
-    const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
-    console.log("Gemini raw decision:", rawText);
+    const answer = await askGemini({ system: systemInstruction, prompt: userPrompt, json: true });
+    if (!answer.ok) return json({ adjusted: false, message: "The AI is unavailable right now." });
+    const rawText = answer.text;
 
     let decision: { adjustments: { day: number; newText: string; reason: string }[] };
     try {
       decision = JSON.parse(rawText);
-    } catch (e) {
-      return new Response(
-        JSON.stringify({ adjusted: false, message: "Could not parse AI decision.", raw: rawText }),
-        { status: 200, headers: { "Content-Type": "application/json" } }
-      );
+    } catch {
+      return json({ adjusted: false, message: "Could not parse AI decision." });
     }
 
     // ── Validate + cap the adjustments ─────────────────────────────────────────
-    const upcomingDayNums = new Set(upcoming.map((u) => u.day));
-    const validAdjustments = (decision.adjustments || [])
-      .filter((a) => upcomingDayNums.has(a.day) && a.newText && a.newText.trim().length > 0)
+    const textByDay = new Map(upcoming.map((u) => [u.day, u.text]));
+    const validAdjustments = (Array.isArray(decision.adjustments) ? decision.adjustments : [])
+      .flatMap((a) => {
+        const original = textByDay.get(a?.day);
+        const newText = original && normalizeDay(a.newText, a.day, original);
+        return newText ? [{ day: a.day, newText, reason: String(a.reason ?? "") }] : [];
+      })
       .slice(0, MAX_ADJUSTMENTS); // cap — apply only the best-justified few
 
     if (validAdjustments.length === 0) {
-      return new Response(
-        JSON.stringify({ adjusted: false, message: "No changes needed." }),
-        { status: 200, headers: { "Content-Type": "application/json" } }
-      );
+      return json({ adjusted: false, message: "No changes needed." });
     }
 
     // ── ACT: stitch the new plan ───────────────────────────────────────────────
@@ -418,6 +369,17 @@ If no changes are needed, return: { "adjustments": [] }`;
         };
       }
 
+      // The AI takes a while. If the plan changed meanwhile (a new plan, or a
+      // swapped day), keep the user's version.
+      const { data: latest } = await supabase
+        .from("profiles")
+        .select("current_plan")
+        .eq("id", user_id)
+        .maybeSingle();
+      if (latest?.current_plan !== profile.current_plan) {
+        return json({ adjusted: false, message: "The plan changed while it was being reviewed." });
+      }
+
       const { error: writeError } = await supabase
         .from("profiles")
         .update(updatePayload)
@@ -425,10 +387,7 @@ If no changes are needed, return: { "adjustments": [] }`;
 
       if (writeError) {
         console.log("Write failed:", writeError.message);
-        return new Response(
-          JSON.stringify({ adjusted: false, error: writeError.message }),
-          { status: 200, headers: { "Content-Type": "application/json" } }
-        );
+        return json({ adjusted: false, error: "Could not save the plan." });
       }
       console.log("Plan + adjustment record written successfully.");
     } else {
@@ -436,22 +395,16 @@ If no changes are needed, return: { "adjustments": [] }`;
     }
 
     // ── RESPOND ────────────────────────────────────────────────────────────────
-    return new Response(
-      JSON.stringify({
+    return json({
         adjusted: !DRY_RUN,
         dryRun: DRY_RUN,
         changedDays: validAdjustments.map((a) => ({ day: a.day, reason: a.reason })),
         // Include the new plan only in dry run so you can inspect the stitching.
         ...(DRY_RUN ? { previewPlan: newPlan } : {}),
-      }),
-      { headers: { "Content-Type": "application/json" } }
-    );
+    });
 
   } catch (error) {
     console.log("adjust-plan error:", String(error));
-    return new Response(JSON.stringify({ error: String(error) }), {
-      status: 500,
-      headers: { "Content-Type": "application/json" },
-    });
+    return json({ error: "Unexpected error" }, 500);
   }
 });

@@ -1,13 +1,25 @@
 import { useRouter } from "expo-router";
 import { useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
+import { Alert, Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
+import { useAuth } from "@/lib/auth";
+import { APP_VERSION } from "@/lib/config";
 
 export default function SettingsScreen() {
   const router = useRouter();
 
-  // Placeholder toggle states
-  const [notifications, setNotifications] = useState(true);
-  const [workoutReminders, setWorkoutReminders] = useState(true);
+  const { hasAiConsent, requestAiConsent, setAiConsent } = useAuth();
+  const [savingConsent, setSavingConsent] = useState(false);
+
+  const toggleAi = async (on: boolean) => {
+    if (on) {
+      await requestAiConsent();
+      return;
+    }
+    setSavingConsent(true);
+    const saved = await setAiConsent(false);
+    setSavingConsent(false);
+    if (!saved) Alert.alert("Couldn't save", "Please check your connection and try again.");
+  };
 
   return (
     <ScrollView
@@ -23,20 +35,15 @@ export default function SettingsScreen() {
       <Text style={styles.heading}>Settings</Text>
       <Text style={styles.subheading}>Manage your app preferences.</Text>
 
-      {/* Notifications */}
-      <Text style={styles.sectionHeader}>Notifications</Text>
+      {/* AI coaching */}
+      <Text style={styles.sectionHeader}>AI Coach</Text>
       <View style={styles.card}>
         <SettingsRow
-          label="Push Notifications"
-          subtitle="Receive app notifications"
-          value={notifications}
-          onToggle={setNotifications}
-        />
-        <SettingsRow
-          label="Workout Reminders"
-          subtitle="Daily reminder to train"
-          value={workoutReminders}
-          onToggle={setWorkoutReminders}
+          label="AI Coaching"
+          subtitle="Lets Google Gemini write and adjust your plan"
+          value={hasAiConsent}
+          onToggle={toggleAi}
+          disabled={savingConsent}
           last
         />
       </View>
@@ -45,23 +52,22 @@ export default function SettingsScreen() {
       <Text style={styles.sectionHeader}>Account</Text>
       <View style={styles.card}>
         <SettingsLink label="Edit Profile" onPress={() => router.push("/profile")} />
-        <SettingsLink label="Change Password" onPress={() => {}} />
-        <SettingsLink label="Privacy Policy" onPress={() => {}} />
-        <SettingsLink label="Terms of Service" onPress={() => {}} last />
+        <SettingsLink label="Change Password" onPress={() => router.push("/change-password")} />
+        <SettingsLink label="Privacy Policy" onPress={() => router.push("/privacy")} />
+        <SettingsLink label="Terms of Service" onPress={() => router.push("/terms")} last />
       </View>
 
       {/* Danger zone */}
-      <Text style={styles.sectionHeader}></Text>
       <View style={styles.card}>
         <SettingsLink
           label="Delete Account"
-          onPress={() => {}}
+          onPress={() => router.push("/delete-account")}
           destructive
           last
         />
       </View>
 
-      <Text style={styles.versionText}>PickleFit v1.0.0 · More features coming soon</Text>
+      <Text style={styles.versionText}>PickleFit AI v{APP_VERSION}</Text>
     </ScrollView>
   );
 }
@@ -73,12 +79,14 @@ function SettingsRow({
   subtitle,
   value,
   onToggle,
+  disabled,
   last,
 }: {
   label: string;
   subtitle?: string;
   value: boolean;
   onToggle: (v: boolean) => void;
+  disabled?: boolean;
   last?: boolean;
 }) {
   return (
@@ -88,6 +96,8 @@ function SettingsRow({
         {subtitle && <Text style={styles.rowSubtitle}>{subtitle}</Text>}
       </View>
       <Switch
+        accessibilityLabel={label}
+        disabled={disabled}
         value={value}
         onValueChange={onToggle}
         trackColor={{ false: "#333", true: "#14532d" }}
@@ -109,7 +119,7 @@ function SettingsLink({
   last?: boolean;
 }) {
   return (
-    <Pressable style={[styles.row, last && styles.rowLast]} onPress={onPress}>
+    <Pressable accessibilityRole="button" style={[styles.row, last && styles.rowLast]} onPress={onPress}>
       <Text style={[styles.rowLabel, destructive && styles.rowLabelDestructive]}>
         {label}
       </Text>
@@ -171,7 +181,7 @@ const styles = StyleSheet.create({
   rowChevron: { color: TEXT_MUTED, fontSize: 20 },
 
   versionText: {
-    color: "#333",
+    color: "#777",
     fontSize: 12,
     textAlign: "center",
     marginTop: 8,

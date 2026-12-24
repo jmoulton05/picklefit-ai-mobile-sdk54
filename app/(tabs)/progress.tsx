@@ -1,5 +1,6 @@
 import MaterialCommunityIcons from "@expo/vector-icons/MaterialCommunityIcons";
-import { useEffect, useState } from "react";
+import { useFocusEffect } from "expo-router";
+import { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Dimensions,
@@ -18,7 +19,8 @@ import {
   VictoryChart,
   VictoryScatter,
 } from "victory-native";
-import GameLogModal from "../GameLogModal";
+import GameLogModal from "@/components/GameLogModal";
+import { calcStreak } from "@/lib/plan";
 import { supabase } from "@/lib/supabase";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -29,6 +31,7 @@ interface WorkoutHistory {
   theme: string;
   completed_at: string;
   duration_seconds: number;
+  notes: string | null; // what the user typed during the workout
   overallDay: number; // cumulative completed-workout number (Day 17, etc.)
 }
 
@@ -170,7 +173,7 @@ function CalendarModal({
   }).length;
 
   return (
-    <Modal visible={visible} animationType="slide" transparent>
+    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
       <View style={styles.calendarOverlay}>
         <View style={styles.calendarSheet}>
           <View style={styles.calendarHeader}>
@@ -312,7 +315,7 @@ function WorkoutDetailModal({
   if (!workout) return null;
 
   return (
-    <Modal visible={visible} animationType="slide" transparent>
+    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
       <View style={styles.detailOverlay}>
         <View style={styles.detailSheet}>
           <View style={styles.detailHeader}>
@@ -372,6 +375,12 @@ function WorkoutDetailModal({
                 </View>
               ))
             )}
+            {workout.notes ? (
+              <View style={styles.detailExerciseBlock}>
+                <Text style={styles.detailExName}>Your notes</Text>
+                <Text style={styles.detailNotes}>{workout.notes}</Text>
+              </View>
+            ) : null}
           </ScrollView>
         </View>
       </View>
@@ -394,7 +403,7 @@ function WorkoutCatalogModal({
   );
 
   return (
-    <Modal visible={visible} animationType="slide" transparent>
+    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
       <View style={styles.catalogOverlay}>
         <View style={styles.catalogSheet}>
           <View style={styles.catalogHeader}>
@@ -493,12 +502,14 @@ export default function ProgressScreen() {
     totalSets: 0,
   });
 
-  useEffect(() => {
-    loadProgressData();
-  }, []);
+  // Reload whenever the tab is opened so new workouts show up.
+  useFocusEffect(
+    useCallback(() => {
+      loadProgressData();
+    }, [])
+  );
 
   const loadProgressData = async () => {
-    setLoading(true);
     const { data: userData } = await supabase.auth.getUser();
     if (!userData.user) { setLoading(false); return; }
     const userId = userData.user.id;
@@ -506,7 +517,7 @@ export default function ProgressScreen() {
     // ── ALL completed workouts (oldest→newest) for cumulative day numbering ──
     const { data: allWorkoutsAsc } = await supabase
       .from("workouts")
-      .select("id, completed_at")
+      .select("id, completed_at, duration_seconds")
       .eq("user_id", userId)
       .not("completed_at", "is", null)
       .order("completed_at", { ascending: true });
@@ -524,7 +535,7 @@ export default function ProgressScreen() {
     // ── Recent workouts (newest first) for the list ──
     const { data: workoutData } = await supabase
       .from("workouts")
-      .select("id, day_number, theme, completed_at, duration_seconds")
+      .select("id, day_number, theme, completed_at, duration_seconds, notes")
       .eq("user_id", userId)
       .not("completed_at", "is", null)
       .order("completed_at", { ascending: false })
@@ -538,84 +549,34 @@ export default function ProgressScreen() {
       setWorkouts(withOverall);
       setTotalWorkouts(allWorkoutsAsc?.length || 0);
       setTotalMinutes(
-        Math.round((allWorkoutsAsc || []).length === 0
-          ? 0
-          : workoutData.reduce((acc, w) => acc + (w.duration_seconds || 0), 0) / 60)
+        Math.round((allWorkoutsAsc || []).reduce((acc, w) => acc + (w.duration_seconds || 0), 0) / 60)
       );
 
-      const dates = workoutData
-        .map((w) => new Date(w.completed_at).toDateString())
-        .filter((v, i, a) => a.indexOf(v) === i);
-
-      // ── Build the set of scheduled REST-day calendar dates ──
-      // A rest day shouldn't break the streak (the plan told the user to rest).
-      // Map each plan day to its calendar date (plan_created_at + (n-1) days) and
-      // mark the ones that are rest days.
-      const restDates = new Set<string>();
       const { data: planProfile } = await supabase
         .from("profiles")
         .select("current_plan, plan_created_at")
         .eq("id", userId)
         .maybeSingle();
 
-      if (planProfile?.current_plan && planProfile.plan_created_at) {
-        // Split into day chunks (same approach as the home screen).
-        const firstIdx = planProfile.current_plan.search(/Day\s+1\s*:/i);
-        const planBody = firstIdx >= 0 ? planProfile.current_plan.slice(firstIdx) : planProfile.current_plan;
-        const dayChunks = planBody
-          .replace(/^---+$/gm, "")
-          .split(/(?=Day\s+\d+\s*:)/gi)
-          .map((d: string) => d.trim())
-          .filter(Boolean);
-
-        const isRestChunk = (text: string): boolean => {
-          const lower = text.toLowerCase();
-          // Title/theme mentions rest/recovery, OR there are no trainable session lines.
-          const titleLine = (text.split("\n")[0] || "").toLowerCase();
-          if (titleLine.includes("rest") || titleLine.includes("recovery")) return true;
-          const hasTrainable = /(workout:|fitness:|pickleball skill work:)/i.test(text);
-          return !hasTrainable;
-        };
-
-        const planStart = new Date(planProfile.plan_created_at);
-        planStart.setHours(0, 0, 0, 0);
-        dayChunks.forEach((chunk: string, i: number) => {
-          if (isRestChunk(chunk)) {
-            const d = new Date(planStart);
-            d.setDate(planStart.getDate() + i);
-            restDates.add(d.toDateString());
-          }
-        });
-      }
-
-      let streak = 0;
-      const today = new Date();
-      for (let i = 0; i < 365; i++) {
-        const d = new Date(today);
-        d.setDate(today.getDate() - i);
-        const ds = d.toDateString();
-        if (dates.includes(ds)) {
-          streak++;               // trained that day → counts
-        } else if (restDates.has(ds)) {
-          continue;               // scheduled rest day → doesn't break, doesn't add
-        } else {
-          break;                  // a day they should have trained but didn't → streak ends
-        }
-      }
-      setCurrentStreak(streak);
+      setCurrentStreak(calcStreak((allWorkoutsAsc || []).map((w) => w.completed_at), planProfile));
     }
 
     // ── Personal bests (all sets, joined to exercise name) ──
-    const { data: pbData } = await supabase
-      .from("exercise_sets")
-      .select(`
-        workout_exercise_id,
-        reps,
-        weight_lbs,
-        duration_seconds,
-        workout_exercises!inner(exercise_name, user_id)
-      `)
-      .eq("workout_exercises.user_id", userId);
+    // Supabase returns at most 1000 rows at a time, so read page by page.
+    const PAGE = 1000;
+    const fetchSets = (from: number) =>
+      supabase
+        .from("exercise_sets")
+        .select("id, reps, weight_lbs, duration_seconds, workout_exercises!inner(exercise_name)")
+        .eq("user_id", userId)
+        .order("id")
+        .range(from, from + PAGE - 1);
+    let { data: page } = await fetchSets(0);
+    const pbData = page ? [...page] : null;
+    while (pbData && page?.length === PAGE) {
+      ({ data: page } = await fetchSets(pbData.length));
+      if (page) pbData.push(...page);
+    }
 
     if (pbData) {
       const pbMap: Record<string, PersonalBest> = {};
@@ -1111,6 +1072,7 @@ const styles = StyleSheet.create({
     borderWidth: 0.5,
     borderColor: BORDER,
   },
+  detailNotes: { color: "#ccc", fontSize: 14, lineHeight: 20 },
   detailExName: {
     color: TEXT_PRIMARY,
     fontSize: 16,

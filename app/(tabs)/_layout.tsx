@@ -2,8 +2,12 @@ import { Ionicons } from "@expo/vector-icons";
 import AntDesign from '@expo/vector-icons/AntDesign';
 import Foundation from '@expo/vector-icons/Foundation';
 import { Tabs } from "expo-router";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 export default function TabLayout() {
+  // Keeps the labels clear of the home indicator and Android's navigation bar.
+  const bottom = Math.max(useSafeAreaInsets().bottom, 12);
+
   return (
     <Tabs
       screenOptions={{
@@ -12,8 +16,8 @@ export default function TabLayout() {
           backgroundColor: "#1a1a1a",
           borderTopColor: "#22c55e",
           borderTopWidth: 1,
-          height: 80,
-          paddingBottom: 12,
+          height: 62 + bottom,
+          paddingBottom: bottom,
         },
         tabBarActiveTintColor: "#22c55e",
         tabBarInactiveTintColor: "#777",

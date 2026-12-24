@@ -12,6 +12,7 @@ import {
     TextInput,
     View,
 } from "react-native";
+import { adjustPlanInBackground } from "@/lib/generatePlan";
 import { supabase } from "@/lib/supabase";
 
 // Pickleball focus areas — same vocabulary as the profile/onboarding, so match
@@ -80,8 +81,8 @@ export default function LogMatchModal({
     const ys = parseInt(yourScore);
     const os = parseInt(opponentScore);
 
-    if (isNaN(ys) || isNaN(os)) {
-      setError("Please enter both scores.");
+    if (!/^\d{1,2}$/.test(yourScore.trim()) || !/^\d{1,2}$/.test(opponentScore.trim())) {
+      setError("Please enter both scores as whole numbers.");
       return;
     }
     if (ys === os) {
@@ -114,11 +115,8 @@ export default function LogMatchModal({
       return;
     }
 
-    // Fire the adaptive agent in the background (not awaited) so a demonstrated
-    // match weakness can flow into the plan. Safe to ignore failures here.
-    supabase.functions
-      .invoke("adjust-plan", { body: { user_id: userData.user.id } })
-      .catch(() => {});
+    // Not awaited: a match weakness can flow into the plan in the background.
+    void adjustPlanInBackground();
 
     reset();
     onLogged?.();
@@ -126,7 +124,7 @@ export default function LogMatchModal({
   };
 
   return (
-    <Modal visible={visible} transparent animationType="slide">
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={handleClose}>
       <KeyboardAvoidingView
         style={styles.overlay}
         behavior={Platform.OS === "ios" ? "padding" : undefined}

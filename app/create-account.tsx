@@ -1,7 +1,10 @@
 import { router } from "expo-router";
 import { useState } from "react";
-import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { Text } from "react-native";
+import { BackButton, Field, FormMessage, FormScreen, Heading, PrimaryButton } from "@/components/form";
+import { friendlyAuthError } from "@/lib/auth-errors";
 import { supabase } from "@/lib/supabase";
+import { isValidEmail, MIN_PASSWORD_LENGTH } from "@/lib/validation";
 
 export default function CreateAccountScreen() {
   const [firstName, setFirstName] = useState("");
@@ -9,223 +12,91 @@ export default function CreateAccountScreen() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
-  const [errorMessage, setErrorMessage] = useState("");
+  const [error, setError] = useState("");
+  const [info, setInfo] = useState("");
+  const [loading, setLoading] = useState(false);
 
-  const [showPassword, setShowPassword] = useState(false);
-  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const createAccount = async () => {
+    setInfo("");
+    if (!firstName.trim() || !lastName.trim() || !email.trim() || !password || !confirmPassword) {
+      setError("Please fill out all fields.");
+      return;
+    }
+    if (!isValidEmail(email)) {
+      setError("Please enter a valid email address.");
+      return;
+    }
+    if (password.length < MIN_PASSWORD_LENGTH) {
+      setError(`Your password needs at least ${MIN_PASSWORD_LENGTH} characters.`);
+      return;
+    }
+    if (password !== confirmPassword) {
+      setError("Passwords do not match.");
+      return;
+    }
+
+    setError("");
+    setLoading(true);
+    // On success the root layout notices the new session and starts onboarding.
+    const { data, error: authError } = await supabase.auth.signUp({
+      email: email.trim().toLowerCase(),
+      password,
+      options: { data: { first_name: firstName.trim(), last_name: lastName.trim() } },
+    });
+    setLoading(false);
+    if (authError) {
+      setError(friendlyAuthError(authError));
+    } else if (!data.session) {
+      // Only happens if email confirmation is turned on in Supabase.
+      setInfo("Almost done! Tap the link we emailed you, then come back and log in.");
+    }
+  };
+
+  const link = { color: "#22c55e" };
 
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: "#0f0f0f" }}>
-      <View
-        style={{
-          flex: 1,
-          backgroundColor: "#0f0f0f",
-          justifyContent: "center",
-          paddingLeft: 26,
-          paddingTop: 70,
-          paddingBottom: 60,
-        }}
-      >
-        {/* Back button */}
-        <Pressable onPress={() => router.back()} style={{ marginBottom: 20 }}>
-          <Text style={{ color: "#22c55e", fontSize: 16, fontWeight: "600" }}>← Back</Text>
-        </Pressable>
+    <FormScreen>
+      <BackButton />
+      <Heading title="Create Account" />
 
-        <Text
-          style={{
-            color: "#ffffff",
-            fontSize: 34,
-            fontWeight: "bold",
-          }}
-        >
-          Create Account
-        </Text>
+      <Field label="First name" value={firstName} onChangeText={setFirstName} autoComplete="given-name" textContentType="givenName" maxLength={50} />
+      <Field label="Last name" value={lastName} onChangeText={setLastName} autoComplete="family-name" textContentType="familyName" maxLength={50} />
+      <Field
+        label="Email"
+        value={email}
+        onChangeText={setEmail}
+        autoCapitalize="none"
+        autoCorrect={false}
+        autoComplete="email"
+        textContentType="username"
+        keyboardType="email-address"
+      />
+      <Field
+        label="Password"
+        hint={`At least ${MIN_PASSWORD_LENGTH} characters`}
+        secure
+        value={password}
+        onChangeText={setPassword}
+        autoComplete="new-password"
+        textContentType="newPassword"
+      />
+      <Field
+        label="Confirm password"
+        secure
+        value={confirmPassword}
+        onChangeText={setConfirmPassword}
+        autoComplete="new-password"
+        textContentType="newPassword"
+      />
 
-        <TextInput
-          placeholder="First Name"
-          placeholderTextColor="#777"
-          value={firstName}
-          onChangeText={setFirstName}
-          style={{
-            backgroundColor: "#1a1a1a",
-            color: "white",
-            padding: 16,
-            borderRadius: 16,
-            marginTop: 32,
-            fontSize: 16,
-            marginRight: 26,
-          }}
-        />
+      <Text style={{ color: "#aaa", fontSize: 13, lineHeight: 20, textAlign: "center", marginBottom: 12 }}>
+        By creating an account you agree to our{" "}
+        <Text accessibilityRole="link" style={link} onPress={() => router.push("/terms")}>Terms of Service</Text> and{" "}
+        <Text accessibilityRole="link" style={link} onPress={() => router.push("/privacy")}>Privacy Policy</Text>.
+      </Text>
 
-        <TextInput
-          placeholder="Last Name"
-          placeholderTextColor="#777"
-          value={lastName}
-          onChangeText={setLastName}
-          style={{
-            backgroundColor: "#1a1a1a",
-            color: "white",
-            padding: 16,
-            borderRadius: 16,
-            marginTop: 18,
-            fontSize: 16,
-            marginRight: 26,
-          }}
-        />
-
-        <TextInput
-          placeholder="Email"
-          placeholderTextColor="#777"
-          value={email}
-          onChangeText={setEmail}
-          autoCapitalize="none"
-          keyboardType="email-address"
-          style={{
-            backgroundColor: "#1a1a1a",
-            color: "white",
-            padding: 16,
-            borderRadius: 16,
-            marginTop: 18,
-            fontSize: 16,
-            marginRight: 26,
-          }}
-        />
-
-        <View
-          style={{
-            backgroundColor: "#1a1a1a",
-            borderRadius: 16,
-            marginTop: 18,
-            marginRight: 26,
-            flexDirection: "row",
-            alignItems: "center",
-            paddingRight: 16,
-          }}
-        >
-          <TextInput
-            placeholder="Password"
-            placeholderTextColor="#777"
-            secureTextEntry={!showPassword}
-            value={password}
-            onChangeText={setPassword}
-            style={{
-              color: "white",
-              padding: 16,
-              fontSize: 16,
-              flex: 1,
-            }}
-          />
-          <Pressable onPress={() => setShowPassword(!showPassword)}>
-            <Text style={{ color: "#22c55e", fontSize: 16, fontWeight: "600" }}>
-              {showPassword ? "Hide" : "Show"}
-            </Text>
-          </Pressable>
-        </View>
-
-        <View
-          style={{
-            backgroundColor: "#1a1a1a",
-            borderRadius: 16,
-            marginTop: 18,
-            marginRight: 26,
-            flexDirection: "row",
-            alignItems: "center",
-            paddingRight: 16,
-          }}
-        >
-          <TextInput
-            placeholder="Confirm Password"
-            placeholderTextColor="#777"
-            secureTextEntry={!showConfirmPassword}
-            value={confirmPassword}
-            onChangeText={setConfirmPassword}
-            style={{
-              color: "white",
-              padding: 16,
-              fontSize: 16,
-              flex: 1,
-            }}
-          />
-          <Pressable onPress={() => setShowConfirmPassword(!showConfirmPassword)}>
-            <Text style={{ color: "#22c55e", fontSize: 16, fontWeight: "600" }}>
-              {showConfirmPassword ? "Hide" : "Show"}
-            </Text>
-          </Pressable>
-        </View>
-
-        {errorMessage ? (
-          <Text
-            style={{
-              color: "#ff4d4d",
-              marginTop: 18,
-              fontSize: 15,
-              textAlign: "center",
-              marginRight: 26,
-            }}
-          >
-            {errorMessage}
-          </Text>
-        ) : null}
-
-        <Pressable
-          onPress={async () => {
-            if (!firstName || !lastName || !email || !password || !confirmPassword) {
-              setErrorMessage("Please fill out all fields.");
-              return;
-            }
-
-            const cleanEmail = email.trim().toLowerCase();
-
-            if (!cleanEmail.includes("@")) {
-              setErrorMessage("Please enter a valid email.");
-              return;
-            }
-
-            if (password !== confirmPassword) {
-              setErrorMessage("Passwords do not match.");
-              return;
-            }
-
-            const { error } = await supabase.auth.signUp({
-              email: cleanEmail,
-              password,
-              options: {
-                data: {
-                  first_name: firstName.trim(),
-                  last_name: lastName.trim(),
-                },
-              },
-            });
-
-            if (error) {
-              setErrorMessage(error.message);
-              return;
-            }
-
-            setErrorMessage("");
-            router.push("/profile-builder");
-          }}
-          style={{
-            backgroundColor: "#22c55e",
-            padding: 17,
-            borderRadius: 50,
-            marginTop: 24,
-            marginRight: 26,
-            alignSelf: "center",
-          }}
-        >
-          <Text
-            style={{
-              color: "#ffffff",
-              fontSize: 16,
-              fontWeight: "bold",
-              textAlign: "center",
-            }}
-          >
-            Create Account
-          </Text>
-        </Pressable>
-      </View>
-    </ScrollView>
+      <FormMessage error={error} info={info} />
+      <PrimaryButton title="Create Account" onPress={createAccount} loading={loading} />
+    </FormScreen>
   );
 }

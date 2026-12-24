@@ -1,9 +1,10 @@
+import * as Haptics from "expo-haptics";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
-  Image,
+  BackHandler,
   Linking,
   Modal,
   Pressable,
@@ -15,6 +16,9 @@ import {
 } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-aware-scroll-view";
 import YoutubePlayer from "react-native-youtube-iframe";
+import { ExerciseGif } from "@/components/exercise-gif";
+import { adjustPlanInBackground } from "@/lib/generatePlan";
+import { calcStreak, getTrainingDayNumbers } from "@/lib/plan";
 import { supabase } from "@/lib/supabase";
 import {
   awardXpAndBadges,
@@ -50,6 +54,26 @@ interface Exercise {
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
+
+// The router may have decoded the text already, and a plan can contain a bare
+// "%" ("80% effort"), which decodeURIComponent would crash on.
+const safeDecode = (text: string) => {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
+};
+
+const toNumber = (raw: string): number | null => {
+  const n = parseFloat(raw.replace(",", "."));
+  return Number.isFinite(n) && n >= 0 ? n : null;
+};
+
+const toWholeNumber = (raw: string): number | null => {
+  const n = toNumber(raw);
+  return n === null ? null : Math.round(n);
+};
 
 const formatTime = (seconds: number) => {
   const m = Math.floor(seconds / 60).toString().padStart(2, "0");
@@ -242,7 +266,7 @@ function UnitPickerModal({
   visible: boolean; current: string; onSelect: (val: string) => void; onClose: () => void;
 }) {
   return (
-    <Modal visible={visible} transparent animationType="slide">
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <View style={{ flex: 1 }}>
         <Pressable style={{ flex: 1 }} onPress={onClose} />
         <View style={styles.durationSheet}>
@@ -272,32 +296,32 @@ function UnitPickerModal({
 
 // ─── Rest Timer Modal ─────────────────────────────────────────────────────────
 
-function RestTimerModal({ visible, onDismiss }: { visible: boolean; onDismiss: () => void }) {
-  const [seconds, setSeconds] = useState(60);
-  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+function RestTimerModal({ onDismiss }: { onDismiss: () => void }) {
+  const [endAt, setEndAt] = useState(() => Date.now() + 60_000);
+  const [now, setNow] = useState(() => Date.now());
+  const seconds = Math.max(0, Math.ceil((endAt - now) / 1000));
+  const finished = seconds === 0;
 
   useEffect(() => {
-    if (visible) {
-      setSeconds(60);
-      intervalRef.current = setInterval(() => {
-        setSeconds((s) => {
-          if (s <= 1) { clearInterval(intervalRef.current!); return 0; }
-          return s - 1;
-        });
-      }, 1000);
-    } else {
-      if (intervalRef.current) clearInterval(intervalRef.current);
-    }
-    return () => { if (intervalRef.current) clearInterval(intervalRef.current); };
-  }, [visible]);
+    const timer = setInterval(() => setNow(Date.now()), 250);
+    return () => clearInterval(timer);
+  }, []);
 
-  const adjust = (delta: number) => setSeconds((s) => Math.max(0, s + delta));
+  useEffect(() => {
+    if (finished) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+  }, [finished]);
+
+  const adjust = (delta: number) => {
+    const t = Date.now();
+    setNow(t);
+    setEndAt((end) => Math.max(t, Math.max(t, end) + delta * 1000));
+  };
 
   return (
-    <Modal visible={visible} transparent animationType="fade">
+    <Modal visible transparent animationType="fade" onRequestClose={onDismiss}>
       <View style={styles.modalOverlay}>
         <View style={styles.modalCard}>
-          <Text style={styles.modalTitle}>Rest Timer</Text>
+          <Text style={styles.modalTitle}>{finished ? "Rest over!" : "Rest Timer"}</Text>
           <Text style={styles.restTimerText}>{formatTime(seconds)}</Text>
           <View style={styles.restAdjustRow}>
             <Pressable style={styles.adjustBtn} onPress={() => adjust(-15)}>
@@ -311,7 +335,7 @@ function RestTimerModal({ visible, onDismiss }: { visible: boolean; onDismiss: (
             </Pressable>
           </View>
           <Pressable style={styles.dismissBtn} onPress={onDismiss}>
-            <Text style={styles.dismissBtnText}>Skip Rest</Text>
+            <Text style={styles.dismissBtnText}>{finished ? "Next Set" : "Skip Rest"}</Text>
           </Pressable>
         </View>
       </View>
@@ -330,11 +354,9 @@ function GifDemoModal({
   exerciseName: string;
   onClose: () => void;
 }) {
-  const [gifUrl, setGifUrl] = useState<string | null>(null);
+  const [exerciseId, setExerciseId] = useState<string | null>(null);
   const [muscles, setMuscles] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
-
-  const apiKey = process.env.EXPO_PUBLIC_RAPIDAPI_KEY || "";
 
   useEffect(() => {
     if (visible && exerciseName) {
@@ -344,7 +366,7 @@ function GifDemoModal({
 
   const fetchExercise = async () => {
     setLoading(true);
-    setGifUrl(null);
+    setExerciseId(null);
     setMuscles([]);
 
     const name = exerciseName.trim();
@@ -392,9 +414,7 @@ function GifDemoModal({
     }
 
     if (data?.exercise_id) {
-      setGifUrl(
-        `https://exercisedb.p.rapidapi.com/image?exerciseId=${encodeURIComponent(data.exercise_id)}&resolution=360&rapidapi-key=${apiKey}`
-      );
+      setExerciseId(data.exercise_id);
       const allMuscles = [
         ...(data.target_muscle ? [data.target_muscle] : []),
         ...(data.secondary_muscles || []),
@@ -413,7 +433,7 @@ function GifDemoModal({
   };
 
   return (
-    <Modal visible={visible} transparent animationType="slide">
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <View style={styles.demoOverlay}>
         <Pressable style={{ flex: 1 }} onPress={onClose} />
         <View style={styles.demoSheet}>
@@ -428,12 +448,8 @@ function GifDemoModal({
             <ActivityIndicator color="#22c55e" style={{ marginVertical: 40 }} />
           ) : (
             <>
-              {gifUrl && (
-                <Image
-                  source={{ uri: gifUrl }}
-                  style={styles.demoGif}
-                  resizeMode="contain"
-                />
+              {exerciseId && (
+                <ExerciseGif key={exerciseId} exerciseId={exerciseId} style={styles.demoGif} />
               )}
               {muscles.length > 0 && (
                 <View style={styles.demoMusclesBlock}>
@@ -511,7 +527,7 @@ function YoutubeDemoModal({
   };
 
   return (
-    <Modal visible={visible} transparent animationType="slide">
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <View style={styles.demoOverlay}>
         <Pressable style={{ flex: 1 }} onPress={onClose} />
         <View style={styles.demoSheet}>
@@ -595,9 +611,19 @@ function ExerciseCard({
   };
 
   const toggleLog = (setIndex: number) => {
-    const alreadyLogged = exercise.sets[setIndex].logged;
-    updateSet(setIndex, "logged", !alreadyLogged);
-    if (!alreadyLogged) onRestTimer();
+    const set = exercise.sets[setIndex];
+    const nowLogged = !set.logged;
+    // Tapping done on a timed set with nothing typed logs the planned time.
+    const planned = set.duration.match(/[\d.]+/)?.[0];
+    const fill =
+      nowLogged && exercise.isTimed && !set.durationValue.trim() && planned
+        ? { durationValue: planned, duration: `${planned}${set.durationUnit}` }
+        : {};
+    onChange({
+      ...exercise,
+      sets: exercise.sets.map((s, i) => (i === setIndex ? { ...s, ...fill, logged: nowLogged } : s)),
+    });
+    if (nowLogged) onRestTimer();
   };
 
   const SET_W = 32;
@@ -685,7 +711,7 @@ function ExerciseCard({
                 <View style={[styles.setInputWide, { flexDirection: "row", gap: 6 }]}>
                   <TextInput
                     style={[styles.setInput, { flex: 1 }]}
-                    placeholder={set.lastDuration ?? "0"}
+                    placeholder={set.lastDuration ?? set.duration.match(/[\d.]+/)?.[0] ?? "0"}
                     placeholderTextColor="#555"
                     value={set.durationValue}
                     onChangeText={(v) => {
@@ -726,6 +752,9 @@ function ExerciseCard({
               )}
 
               <Pressable
+                accessibilityRole="checkbox"
+                accessibilityLabel={`Set ${set.setNumber} done`}
+                accessibilityState={{ checked: set.logged }}
                 style={[styles.logSetBtn, { width: DONE_W }, set.logged && styles.logSetBtnDone]}
                 onPress={() => toggleLog(i)}
               >
@@ -815,12 +844,17 @@ export default function WorkoutActiveScreen() {
 
   useEffect(() => {
     if (dayText) {
-      const parsed = parseDayExercises(decodeURIComponent(dayText));
+      const parsed = parseDayExercises(safeDecode(dayText));
       setExercises(parsed);
       enrichWithLastPerformance(parsed); // fill per-set placeholders from history
     }
     startWorkout();
-    timerRef.current = setInterval(() => setElapsedSeconds((s) => s + 1), 1000);
+    // Measured from the clock: timers pause while the phone is locked.
+    const startedAt = Date.now();
+    timerRef.current = setInterval(
+      () => setElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000)),
+      1000
+    );
     return () => { if (timerRef.current) clearInterval(timerRef.current); };
   }, []);
 
@@ -919,9 +953,10 @@ export default function WorkoutActiveScreen() {
     );
   };
 
-  const startWorkout = async () => {
+  // Returns the new workout's id, or null if it couldn't be saved.
+  const startWorkout = async (): Promise<string | null> => {
     const { data: userData } = await supabase.auth.getUser();
-    if (!userData.user) return;
+    if (!userData.user) return null;
     const { data } = await supabase
       .from("workouts")
       .insert({
@@ -933,20 +968,30 @@ export default function WorkoutActiveScreen() {
       .select("id")
       .single();
     if (data) setWorkoutId(data.id);
+    return data?.id ?? null;
   };
 
   const updateExercise = (index: number, updated: Exercise) =>
     setExercises((prev) => prev.map((e, i) => (i === index ? updated : e)));
 
+  const showSaveError = () =>
+    Alert.alert(
+      "Couldn't save your workout",
+      "Check your connection and tap Complete Workout again. Everything you logged is still here."
+    );
+
   const completeWorkout = async () => {
-    if (!workoutId) return;
+    if (exercises.length > 0 && exercises.every((ex) => ex.skipped)) {
+      Alert.alert("Nothing to save yet", "Log at least one exercise to complete this workout.");
+      return;
+    }
 
     // Require every exercise to be either skipped or have at least one logged
     // set with actual input. Prevents earning full XP on an empty workout.
     const hasRealInput = (s: ExerciseSet, timed: boolean): boolean =>
       timed
-        ? !!(s.durationValue && s.durationValue.trim())
-        : !!((s.reps && s.reps.trim()) || (s.weight && s.weight.trim()));
+        ? toNumber(s.durationValue) !== null
+        : toNumber(s.reps) !== null || toNumber(s.weight) !== null;
 
     const incomplete = exercises.filter((ex) => {
       if (ex.skipped) return false; // skipped is fine
@@ -959,61 +1004,89 @@ export default function WorkoutActiveScreen() {
       const extra = incomplete.length > 3 ? `, +${incomplete.length - 3} more` : "";
       Alert.alert(
         "Finish logging first",
-        `Please input all sets or skip these exercises before finishing:\n\n${names}${extra}`
+        `Log at least one set for each of these, or skip them:\n\n${names}${extra}`
       );
       return;
     }
 
     setSaving(true);
     const { data: userData } = await supabase.auth.getUser();
-    if (!userData.user) { setSaving(false); return; }
+    // The row is normally created on open; try again here if that failed.
+    const savedWorkoutId = userData.user ? workoutId ?? (await startWorkout()) : null;
+    if (!userData.user || !savedWorkoutId) {
+      setSaving(false);
+      showSaveError();
+      return;
+    }
     const userId = userData.user.id;
     const durationSeconds = elapsedSeconds;
 
-    await supabase.from("workouts").update({
-      completed_at: new Date().toISOString(),
-      duration_seconds: durationSeconds,
-    }).eq("id", workoutId);
-
-    for (const exercise of exercises) {
-      const { data: exRow } = await supabase
+    // Exercises and sets are saved before the workout is marked complete, so a
+    // dropped connection never leaves a "completed" workout with missing sets.
+    const saveWorkout = async (): Promise<boolean> => {
+      // Clears anything left by an earlier attempt that failed halfway.
+      const { error: clearError } = await supabase
         .from("workout_exercises")
-        .insert({
-          workout_id: workoutId,
-          user_id: userId,
-          exercise_name: exercise.name,
-          session_type: exercise.sessionType,
-          order_index: exercise.orderIndex,
-          skipped: exercise.skipped,
-        })
-        .select("id")
-        .single();
+        .delete()
+        .eq("workout_id", savedWorkoutId);
+      if (clearError) return false;
 
-      if (!exRow || exercise.skipped) continue;
+      const { data: exRows, error: exError } = await supabase
+        .from("workout_exercises")
+        .insert(
+          exercises.map((exercise) => ({
+            workout_id: savedWorkoutId,
+            user_id: userId,
+            exercise_name: exercise.name,
+            session_type: exercise.sessionType,
+            order_index: exercise.orderIndex,
+            skipped: exercise.skipped,
+          }))
+        )
+        .select("id, order_index");
+      if (exError || !exRows) return false;
 
-      const setsToInsert = exercise.sets.filter((s) => s.logged).map((s) => ({
-        workout_exercise_id: exRow.id,
-        user_id: userId,
-        set_number: s.setNumber,
-        reps: s.reps ? parseInt(s.reps) : null,
-        weight_lbs: s.weight ? parseFloat(s.weight) : null,
-        duration_seconds: s.duration
-          ? (() => {
-              const raw = s.duration.trim().toLowerCase();
-              const num = parseFloat(raw.replace(/[^0-9.]/g, ""));
-              if (!num) return null;
-              if (raw.includes("min")) return Math.round(num * 60);
-              if (raw.includes("hr") || raw.includes("hour")) return Math.round(num * 3600);
-              return Math.round(num);
-            })()
-          : null,
-        completed_at: new Date().toISOString(),
-      }));
-
-      if (setsToInsert.length > 0) await supabase.from("exercise_sets").insert(setsToInsert);
-      if (exercise.notes) {
-        await supabase.from("workout_exercises").update({ notes: exercise.notes } as any).eq("id", exRow.id);
+      const idByOrder = new Map(exRows.map((r) => [r.order_index, r.id]));
+      const completedAt = new Date().toISOString();
+      const setRows = exercises
+        .filter((exercise) => !exercise.skipped)
+        .flatMap((exercise) =>
+          exercise.sets
+            .filter((s) => s.logged)
+            .map((s) => {
+              const time = toNumber(s.duration);
+              const perUnit = s.duration.endsWith("hr") ? 3600 : s.duration.endsWith("min") ? 60 : 1;
+              return {
+                workout_exercise_id: idByOrder.get(exercise.orderIndex),
+                user_id: userId,
+                set_number: s.setNumber,
+                reps: exercise.isTimed ? null : toWholeNumber(s.reps),
+                weight_lbs: exercise.isTimed ? null : toNumber(s.weight),
+                duration_seconds: exercise.isTimed && time ? Math.round(time * perUnit) : null,
+                completed_at: completedAt,
+              };
+            })
+        );
+      if (setRows.length > 0) {
+        const { error: setError } = await supabase.from("exercise_sets").insert(setRows);
+        if (setError) return false;
       }
+
+      const notes = exercises
+        .filter((exercise) => exercise.userNotes?.trim())
+        .map((exercise) => `${exercise.name}: ${exercise.userNotes!.trim()}`)
+        .join("\n");
+      const { error: completeError } = await supabase
+        .from("workouts")
+        .update({ completed_at: completedAt, duration_seconds: durationSeconds, notes: notes || null })
+        .eq("id", savedWorkoutId);
+      return !completeError;
+    };
+
+    if (!(await saveWorkout())) {
+      setSaving(false);
+      showSaveError();
+      return;
     }
 
     // ── XP calculation ──
@@ -1033,70 +1106,34 @@ export default function WorkoutActiveScreen() {
 
     const totalWorkouts = completedWorkouts?.length || 0;
 
-    // Streak: count consecutive days up to today, treating scheduled REST days
-    // as non-breaking (they don't add, but they don't reset the streak either).
-    // This must match the streak shown on the progress page.
-    const dates = (completedWorkouts || [])
-      .map((w: any) => new Date(w.completed_at).toDateString())
-      .filter((v: string, i: number, a: string[]) => a.indexOf(v) === i);
-
-    // Fetch the plan once — used for both rest-date detection and plan completion.
+    // The plan is used for both the streak (rest days) and plan completion.
     const { data: profileData } = await supabase
       .from("profiles")
       .select("plan_created_at, current_plan")
       .eq("id", userId)
       .maybeSingle();
 
-    // Build the set of scheduled rest-day calendar dates from the current plan.
-    const restDates = new Set<string>();
-    if (profileData?.current_plan && profileData.plan_created_at) {
-      const firstIdx = profileData.current_plan.search(/Day\s+1\s*:/i);
-      const planBody = firstIdx >= 0 ? profileData.current_plan.slice(firstIdx) : profileData.current_plan;
-      const dayChunks = planBody
-        .replace(/^---+$/gm, "")
-        .split(/(?=Day\s+\d+\s*:)/gi)
-        .map((d: string) => d.trim())
-        .filter(Boolean);
+    const currentStreak = calcStreak((completedWorkouts || []).map((w) => w.completed_at), profileData);
 
-      const isRestChunk = (text: string): boolean => {
-        const titleLine = (text.split("\n")[0] || "").toLowerCase();
-        if (titleLine.includes("rest") || titleLine.includes("recovery")) return true;
-        return !/(workout:|fitness:|pickleball skill work:)/i.test(text);
-      };
-
-      const planStart = new Date(profileData.plan_created_at);
-      planStart.setHours(0, 0, 0, 0);
-      dayChunks.forEach((chunk: string, i: number) => {
-        if (isRestChunk(chunk)) {
-          const d = new Date(planStart);
-          d.setDate(planStart.getDate() + i);
-          restDates.add(d.toDateString());
-        }
-      });
-    }
-
-    let currentStreak = 0;
-    const today = new Date();
-    for (let i = 0; i < 365; i++) {
-      const d = new Date(today);
-      d.setDate(today.getDate() - i);
-      const ds = d.toDateString();
-      if (dates.includes(ds)) currentStreak++;      // trained → counts
-      else if (restDates.has(ds)) continue;         // scheduled rest → skip, don't break
-      else break;                                    // missed a training day → streak ends
-    }
-
-    // Plan completion: did this workout finish all 7 days of the current plan?
+    // Plan completion: did this workout finish the last training day of the
+    // current plan? Rest days have nothing to complete, so they don't count.
     let planCompleted = false;
-    if (profileData?.plan_created_at) {
+    if (profileData?.plan_created_at && profileData.current_plan) {
       const { data: planWorkouts } = await supabase
         .from("workouts")
-        .select("day_number")
+        .select("id, day_number")
         .eq("user_id", userId)
         .not("completed_at", "is", null)
         .gte("completed_at", new Date(profileData.plan_created_at).toISOString());
-      const planDays = new Set((planWorkouts || []).map((w) => w.day_number));
-      planCompleted = planDays.size >= 7;
+      const trainingDays = getTrainingDayNumbers(profileData.current_plan);
+      const doneBefore = new Set(
+        (planWorkouts || []).filter((w) => w.id !== savedWorkoutId).map((w) => w.day_number)
+      );
+      const today = parseInt(dayNumber || "1");
+      planCompleted =
+        trainingDays.length > 0 &&
+        trainingDays.every((d) => d === today || doneBefore.has(d)) &&
+        !trainingDays.every((d) => doneBefore.has(d));
     }
 
     const result = await awardXpAndBadges({
@@ -1114,28 +1151,34 @@ export default function WorkoutActiveScreen() {
     setSurveyVisible(true);
   };
 
-  const submitSurvey = async () => {
-    const { data: userData } = await supabase.auth.getUser();
-    if (userData.user && workoutId) {
-      await supabase.from("workout_feedback").insert({
-        user_id: userData.user.id,
-        workout_id: workoutId,
-        difficulty: difficulty || null,
-        energy_level: energyLevel || null,
-        satisfaction: satisfaction || null,
-        pain_discomfort: painDiscomfort || null,
-        notes: feedbackNotes || null,
-      });
-
-      // Fire the AI coach to review upcoming days. We don't await this —
-      // it runs in the background so the user isn't blocked. The home screen
-      // will show a banner if the plan was adjusted.
-      supabase.functions
-        .invoke("adjust-plan", { body: { user_id: userData.user.id } })
-        .catch((e) => console.log("adjust-plan invoke failed:", e));
+  const submitSurvey = async (skipped: boolean) => {
+    const hasFeedback =
+      difficulty || energyLevel || satisfaction || painDiscomfort.trim() || feedbackNotes.trim();
+    if (!skipped && hasFeedback) {
+      setSaving(true);
+      const { data: userData } = await supabase.auth.getUser();
+      const { error } = userData.user && workoutId
+        ? await supabase.from("workout_feedback").insert({
+            user_id: userData.user.id,
+            workout_id: workoutId,
+            difficulty: difficulty || null,
+            energy_level: energyLevel || null,
+            satisfaction: satisfaction || null,
+            pain_discomfort: painDiscomfort.trim() || null,
+            notes: feedbackNotes.trim() || null,
+          })
+        : { error: true };
+      setSaving(false);
+      if (error) {
+        Alert.alert("Couldn't save your feedback", "Check your connection and try again, or skip it.");
+        return;
+      }
+      // Not awaited: Home shows a card if the AI coach changes the plan.
+      void adjustPlanInBackground();
     }
     setSurveyVisible(false);
-    router.replace({
+    // Goes back to the existing Home rather than stacking a second one on top.
+    router.dismissTo({
       pathname: "/(tabs)/home",
       params: { completedWorkout: "true", duration: String(completedDuration) },
     });
@@ -1156,6 +1199,15 @@ export default function WorkoutActiveScreen() {
     ]);
   };
 
+  // Android's back button asks first, like the ✕ button.
+  useEffect(() => {
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (!saving) handleExit();
+      return true;
+    });
+    return () => sub.remove();
+  });
+
   const loggedCount = exercises.filter((e) => !e.skipped && e.sets.some((s) => s.logged)).length;
   const totalCount = exercises.filter((e) => !e.skipped).length;
 
@@ -1169,7 +1221,7 @@ export default function WorkoutActiveScreen() {
   return (
     <View style={styles.root}>
       <View style={styles.header}>
-        <Pressable onPress={handleExit} style={styles.exitBtn}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Exit workout" disabled={saving} onPress={handleExit} style={styles.exitBtn}>
           <Text style={styles.exitBtnText}>✕</Text>
         </Pressable>
         <View style={styles.headerCenter}>
@@ -1216,7 +1268,7 @@ export default function WorkoutActiveScreen() {
         </Pressable>
       </KeyboardAwareScrollView>
 
-      <RestTimerModal visible={restTimerVisible} onDismiss={() => setRestTimerVisible(false)} />
+      {restTimerVisible && <RestTimerModal onDismiss={() => setRestTimerVisible(false)} />}
 
       <Modal visible={surveyVisible} transparent animationType="slide">
         <View style={styles.modalOverlay}>
@@ -1283,10 +1335,10 @@ export default function WorkoutActiveScreen() {
             <Text style={styles.surveyLabel}>Anything else? (optional)</Text>
             <TextInput style={[styles.surveyTextInput, { minHeight: 80 }]} placeholder="Notes, things to improve..." placeholderTextColor="#555" value={feedbackNotes} onChangeText={setFeedbackNotes} multiline />
 
-            <Pressable style={styles.surveySubmitBtn} onPress={submitSurvey}>
-              <Text style={styles.surveySubmitBtnText}>Save & Finish</Text>
+            <Pressable style={[styles.surveySubmitBtn, saving && styles.completeBtnDisabled]} disabled={saving} onPress={() => submitSurvey(false)}>
+              <Text style={styles.surveySubmitBtnText}>{saving ? "Saving..." : "Save & Finish"}</Text>
             </Pressable>
-            <Pressable style={styles.surveySkipBtn} onPress={submitSurvey}>
+            <Pressable style={styles.surveySkipBtn} disabled={saving} onPress={() => submitSurvey(true)}>
               <Text style={styles.surveySkipBtnText}>Skip feedback</Text>
             </Pressable>
           </ScrollView>

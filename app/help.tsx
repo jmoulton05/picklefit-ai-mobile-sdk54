@@ -1,13 +1,14 @@
 import { useRouter } from "expo-router";
 import { useState } from "react";
 import {
-    Linking,
     Pressable,
     ScrollView,
     StyleSheet,
     Text,
     View,
 } from "react-native";
+import { SUPPORT_EMAIL } from "@/lib/config";
+import { openLink } from "@/lib/open-link";
 
 // ─── FAQ Data ─────────────────────────────────────────────────────────────────
 
@@ -17,15 +18,15 @@ const FAQS = [
     items: [
       {
         q: "How do I generate my first training plan?",
-        a: "After completing your profile setup, PickleFit automatically generates a personalized 7-day plan based on your goals, fitness level, and DUPR rating. You can regenerate your plan anytime from the Plan tab.",
+        a: "After completing your profile setup, PickleFit automatically generates a personalized 7-day plan based on your goals, fitness level, and DUPR rating. When you finish the week, Home offers you a new one.",
       },
       {
         q: "What is a DUPR rating?",
-        a: "DUPR (Dynamic Universal Pickleball Rating) is the most accurate pickleball rating system in the world. It ranges from 2.0 (beginner) to 8.0 (professional). If you don't know yours, enter 2.0 and update it as you improve.",
+        a: "DUPR (Dynamic Universal Pickleball Rating) is a widely used pickleball rating system. It ranges from 2.0 (beginner) to 8.0 (professional). If you don't know yours, enter 2.0 and update it as you improve.",
       },
       {
         q: "Can I change my profile information?",
-        a: "Yes — go to More → Profile to view your current profile. Full profile editing is coming soon, which will also regenerate your plan with your updated information.",
+        a: "Yes. Go to More → Profile and tap Edit next to anything you want to change, then save. If the change affects your training, we'll offer to create a new plan.",
       },
     ],
   },
@@ -38,7 +39,7 @@ const FAQS = [
       },
       {
         q: "What if I want to skip an exercise?",
-        a: "Inside the active workout screen, tap 'Skip' on any exercise card. It will be marked as skipped and won't count toward your logged sets.",
+        a: "Inside the active workout screen, tap 'Skip' on any exercise card. It will be marked as skipped, and you'll earn a little less XP for that workout.",
       },
       {
         q: "Can I add or remove sets?",
@@ -50,7 +51,7 @@ const FAQS = [
       },
       {
         q: "How do I view a demo of an exercise?",
-        a: "Tap the '▶ Demo' button next to any exercise name to open a YouTube search for that exercise. This opens in your browser.",
+        a: "Tap the '▶ Demo' button on an exercise. Strength exercises show an animation, and pickleball drills play a video.",
       },
     ],
   },
@@ -67,7 +68,7 @@ const FAQS = [
       },
       {
         q: "Why does my plan include both gym and pickleball days?",
-        a: "PickleFit alternates between fitness/strength days and pickleball skill days to build well-rounded performance. Gym days improve your athleticism; skill days improve your court game.",
+        a: "PickleFit mixes fitness/strength days with pickleball skill days to build well-rounded performance. Gym days improve your athleticism; skill days improve your court game.",
       },
     ],
   },
@@ -84,7 +85,7 @@ const FAQS = [
       },
       {
         q: "How is my weekly progress calculated?",
-        a: "Weekly progress is based on the number of workouts you've completed since your plan started, divided by your available training days per week.",
+        a: "Weekly progress is based on the number of workouts you've completed since your plan started, divided by the number of training days in your plan. Rest days don't count.",
       },
     ],
   },
@@ -151,16 +152,16 @@ export default function HelpScreen() {
       <View style={styles.contactCard}>
         <Text style={styles.contactTitle}>Still need help?</Text>
         <Text style={styles.contactText}>
-          Our support team is here for you. Send us an email and we'll get back to you within 24 hours.
+          Send us an email and we'll get back to you as soon as we can.
         </Text>
         <Pressable
           style={styles.contactBtn}
-          onPress={() => Linking.openURL("mailto:support@picklefit.app?subject=PickleFit Support Request")}
+          onPress={() => openLink(`mailto:${SUPPORT_EMAIL}?subject=PickleFit%20Support%20Request`)}
         >
           <Text style={styles.contactBtnText}>Email Support</Text>
         </Pressable>
         <Text style={styles.contactNote}>
-          📧 support@picklefit.app
+          📧 {SUPPORT_EMAIL}
         </Text>
       </View>
     </ScrollView>
@@ -170,8 +171,6 @@ export default function HelpScreen() {
 // ─── Styles ───────────────────────────────────────────────────────────────────
 
 const GREEN = "#22c55e";
-const GREEN_DIM = "#14532d";
-const GREEN_BRIGHT = "#4ade80";
 const BG = "#111";
 const SURFACE = "#1a1a1a";
 const SURFACE2 = "#252525";

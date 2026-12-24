@@ -1,5 +1,6 @@
 import MaterialCommunityIcons from "@expo/vector-icons/MaterialCommunityIcons";
-import { useEffect, useRef, useState } from "react";
+import { useFocusEffect } from "expo-router";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Animated,
@@ -9,7 +10,9 @@ import {
   Text,
   View,
 } from "react-native";
-import { generateWorkoutPlan } from "@/lib/generatePlan";
+import { useAuth } from "@/lib/auth";
+import { generateAndSavePlan } from "@/lib/generatePlan";
+import { splitPlanIntoDays } from "@/lib/plan";
 import { supabase } from "@/lib/supabase";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -42,7 +45,6 @@ interface UserStats {
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 const stripBold = (text: string) => text.replace(/\*\*/g, "").trim();
-const stripDashes = (text: string) => text.replace(/^---+$/gm, "");
 
 const SESSION_TYPE_KEYS = [
   "warmup", "workout", "pickleball skill work",
@@ -135,15 +137,6 @@ const parseDay = (dayText: string): ParsedDay => {
   const partial: ParsedDay = { title: titleLine, theme, dayNumber, sessions, tags: [] };
   partial.tags = extractTags(partial, dayText);
   return partial;
-};
-
-const splitPlanIntoDays = (planText: string): string[] => {
-  const firstDayIdx = planText.search(/Day\s+1\s*:/i);
-  const trimmed = firstDayIdx >= 0 ? planText.slice(firstDayIdx) : planText;
-  return stripDashes(trimmed)
-    .split(/(?=Day\s+\d+\s*:)/gi)
-    .map((d) => d.trim())
-    .filter(Boolean);
 };
 
 const getClosingText = (planText: string): string => {
@@ -243,10 +236,10 @@ function StatsBar({ stats }: { stats: UserStats }) {
       </View>
       <View style={styles.statCard}>
         <Text style={styles.statValue}>{stats.days}</Text>
-        <Text style={styles.statLabel}>Active Days</Text>
+        <Text style={styles.statLabel}>Days / Week</Text>
       </View>
       <View style={styles.statCard}>
-        <Text style={styles.statValue}>{stats.sessionLength}<Text style={styles.statUnit}>m</Text></Text>
+        <Text style={styles.statValue}>{stats.sessionLength}{stats.sessionLength === "—" ? null : <Text style={styles.statUnit}>m</Text>}</Text>
         <Text style={styles.statLabel}>Session</Text>
       </View>
     </View>
@@ -279,7 +272,7 @@ function GeneratingView({ progress, status }: { progress: number; status: string
   return (
     <View style={styles.generatingContainer}>
       <ActivityIndicator size="large" color="#22c55e" style={{ marginBottom: 24 }} />
-      <Text style={styles.generatingTitle}>Adapting Your Plan</Text>
+      <Text style={styles.generatingTitle}>Creating Your Plan</Text>
       <Text style={styles.generatingStatus}>{status}</Text>
       <View style={styles.progressTrack}>
         <View style={[styles.progressFill, { width: `${progress}%` as any }]} />
@@ -319,25 +312,31 @@ export default function PlanScreen() {
   const [userStats, setUserStats] = useState<UserStats>({ dupr: "—", days: 7, sessionLength: "—" });
   const [userName, setUserName] = useState("there");
   const [error, setError] = useState("");
+  const [loadFailed, setLoadFailed] = useState(false);
+  const { requestAiConsent } = useAuth();
 
   const progressTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
 
-  useEffect(() => {
-    loadPlan();
-    return () => progressTimers.current.forEach(clearTimeout);
-  }, []);
+  // Reload whenever the tab is opened: Home and the AI coach can change the plan.
+  useFocusEffect(
+    useCallback(() => {
+      loadPlan();
+    }, [])
+  );
+
+  useEffect(() => () => progressTimers.current.forEach(clearTimeout), []);
 
   const loadPlan = async () => {
-    setLoading(true);
     const { data: userData } = await supabase.auth.getUser();
-    if (!userData.user) { setLoading(false); return; }
+    if (!userData.user) { setLoadFailed(true); setLoading(false); return; }
 
-    const { data } = await supabase
+    const { data, error: loadError } = await supabase
       .from("profiles")
       .select("current_plan, dupr_rating, days_per_week, session_length, first_name")
       .eq("id", userData.user.id)
       .maybeSingle();
 
+    setLoadFailed(!!loadError);
     if (data) {
       setPlan(data.current_plan || "");
       setUserName(data.first_name || "there");
@@ -364,39 +363,17 @@ export default function PlanScreen() {
   };
 
   const regeneratePlan = async () => {
-    setGenerating(true);
     setError("");
+    if (!(await requestAiConsent())) return;
+    setGenerating(true);
     setProgress(0);
     setStatusMsg("Getting ready...");
     startProgressAnimation();
 
     try {
-      const { data: userData } = await supabase.auth.getUser();
-      if (!userData.user) throw new Error("Not authenticated");
+      const newPlan = await generateAndSavePlan();
 
-      const { data: profile } = await supabase
-        .from("profiles")
-        .select("*")
-        .eq("id", userData.user.id)
-        .maybeSingle();
-
-      if (!profile) throw new Error("Profile not found");
-
-      const newPlan = await generateWorkoutPlan({
-        ...profile,
-        user_id: userData.user.id,
-      });
-
-      const { error: saveError } = await supabase
-        .from("profiles")
-        .update({
-          current_plan: newPlan,
-          plan_created_at: new Date().toISOString(),
-        })
-        .eq("id", userData.user.id);
-
-      if (saveError) throw new Error(saveError.message);
-
+      progressTimers.current.forEach(clearTimeout);
       setProgress(100);
       setStatusMsg("Plan ready!");
       setTimeout(() => {
@@ -406,8 +383,9 @@ export default function PlanScreen() {
         setOpenDays([]);
       }, 800);
 
-    } catch (err: any) {
-      setError(err.message || "Something went wrong. Please try again.");
+    } catch (err) {
+      progressTimers.current.forEach(clearTimeout);
+      setError(err instanceof Error ? err.message : "Something went wrong. Please try again.");
       setGenerating(false);
       setProgress(0);
     }
@@ -474,6 +452,14 @@ export default function PlanScreen() {
           ))}
           <CoachNotes text={closingText} />
         </>
+      ) : loadFailed ? (
+        <View style={styles.emptyState}>
+          <Text style={styles.emptyTitle}>Couldn&apos;t load your plan</Text>
+          <Text style={styles.emptySubtitle}>Check your connection and try again.</Text>
+          <Pressable accessibilityRole="button" style={styles.regenBtn} onPress={loadPlan}>
+            <Text style={styles.regenBtnText}>Try Again</Text>
+          </Pressable>
+        </View>
       ) : (
         <EmptyState onGenerate={regeneratePlan} generating={generating} />
       )}

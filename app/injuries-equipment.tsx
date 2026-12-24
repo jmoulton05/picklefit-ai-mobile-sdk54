@@ -1,281 +1,157 @@
 import { router } from "expo-router";
-import { useState } from "react";
-import {
-  ActivityIndicator,
-  Pressable,
-  ScrollView,
-  Text,
-  TextInput,
-  View,
-} from "react-native";
+import { useEffect, useRef, useState } from "react";
+import { ActivityIndicator, Text, View } from "react-native";
 import { MultiSelect } from "react-native-element-dropdown";
-import { generateWorkoutPlan } from "@/lib/generatePlan";
+import { BackButton, Field, FormMessage, FormScreen, Heading, LinkButton, pickerStyles, PrimaryButton } from "@/components/form";
+import { useAuth } from "@/lib/auth";
+import { generateAndSavePlan } from "@/lib/generatePlan";
 import { supabase } from "@/lib/supabase";
+import { normalizeEquipment } from "@/lib/validation";
+
+const EQUIPMENT_OPTIONS = [
+  { label: "Gym Access", value: "gym_access" },
+  { label: "Dumbbells/Medicine Ball", value: "dumbbells_medicine_ball" },
+  { label: "Resistance Bands", value: "resistance_bands" },
+  { label: "Cardio Machines", value: "cardio_machines" },
+  { label: "Jump Rope", value: "jump_rope" },
+  { label: "Agility Ladder", value: "agility_ladder" },
+  { label: "None", value: "none" },
+  { label: "Other", value: "other" },
+];
+
+const STEPS = [
+  { at: 0, pct: 10, msg: "Saving your profile..." },
+  { at: 2500, pct: 35, msg: "Analyzing your goals..." },
+  { at: 5500, pct: 60, msg: "Building your pickleball workouts..." },
+  { at: 9000, pct: 85, msg: "Finalizing your 7-day plan..." },
+  { at: 25000, pct: 95, msg: "Still working. This can take up to a minute..." },
+];
 
 export default function InjuriesEquipmentScreen() {
+  const { session, markOnboarded, requestAiConsent } = useAuth();
   const [injuries, setInjuries] = useState("");
   const [equipment, setEquipment] = useState<string[]>([]);
   const [otherEquipment, setOtherEquipment] = useState("");
-  const [errorMessage, setErrorMessage] = useState("");
+  const [error, setError] = useState("");
+  const [profileSaved, setProfileSaved] = useState(false);
+  const [generating, setGenerating] = useState(false);
+  const [progress, setProgress] = useState(STEPS[0]);
+  const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
 
-  const [isGenerating, setIsGenerating] = useState(false);
-  const [progress, setProgress] = useState(0);
-  const [statusMessage, setStatusMessage] = useState("");
+  const clearTimers = () => {
+    timers.current.forEach(clearTimeout);
+    timers.current = [];
+  };
+  useEffect(() => clearTimers, []);
 
-  const startProgressAnimation = () => {
-    setTimeout(() => {
-      setProgress(10);
-      setStatusMessage("Saving your profile...");
-    }, 2000);
-
-    setTimeout(() => {
-      setProgress(35);
-      setStatusMessage("Analyzing your goals...");
-    }, 4500);
-
-    setTimeout(() => {
-      setProgress(60);
-      setStatusMessage("Building your pickleball workouts...");
-    }, 7500);
-
-    setTimeout(() => {
-      setProgress(85);
-      setStatusMessage("Finalizing your 7-day plan...");
-    }, 10500);
+  const openApp = (href: "/plan" | "/home") => {
+    markOnboarded();
+    if (router.canDismiss()) router.dismissAll();
+    router.replace(href);
   };
 
+  const generate = async () => {
+    if (equipment.length === 0) {
+      setError('Please select your equipment, or choose "None".');
+      return;
+    }
+    if (equipment.includes("other") && !otherEquipment.trim()) {
+      setError("Please specify your other equipment.");
+      return;
+    }
+
+    setError("");
+    setGenerating(true);
+    setProgress(STEPS[0]);
+
+    const { error: saveError } = await supabase
+      .from("profiles")
+      .update({
+        injuries: injuries.trim() || "None",
+        equipment,
+        other_equipment: equipment.includes("other") ? otherEquipment.trim() : "",
+        profile_completed: true,
+      })
+      .eq("id", session!.user.id);
+    if (saveError) {
+      setGenerating(false);
+      setError("We couldn't save that. Check your connection and try again.");
+      return;
+    }
+    setProfileSaved(true);
+
+    if (!(await requestAiConsent())) {
+      setGenerating(false);
+      setError("Your profile is saved. PickleFit needs your OK to use the AI coach before it can create a plan.");
+      return;
+    }
+
+    clearTimers();
+    timers.current = STEPS.map((step) => setTimeout(() => setProgress(step), step.at));
+    try {
+      await generateAndSavePlan();
+      openApp("/plan");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Something went wrong. Please try again.");
+      setGenerating(false);
+    } finally {
+      clearTimers();
+    }
+  };
+
+  if (generating) {
+    return (
+      <FormScreen centered>
+        <Heading title="Creating your plan" subtitle="Your coach is putting together seven days just for you." />
+        <Text accessibilityLiveRegion="polite" style={{ color: "#fff", fontSize: 16, fontWeight: "600", textAlign: "center", marginBottom: 12 }}>
+          {progress.msg}
+        </Text>
+        <View style={{ height: 12, backgroundColor: "#1a1a1a", borderRadius: 20, overflow: "hidden" }}>
+          <View style={{ height: "100%", width: `${progress.pct}%`, backgroundColor: "#22c55e", borderRadius: 20 }} />
+        </View>
+        <ActivityIndicator size="small" color="#22c55e" style={{ marginTop: 20 }} />
+      </FormScreen>
+    );
+  }
+
   return (
-    <ScrollView
-      style={{ flex: 1, backgroundColor: "#0f0f0f" }}
-      contentContainerStyle={{ padding: 24, paddingTop: 70 }}
-    >
-      {/* Back button — hidden while generating */}
-      {!isGenerating && (
-        <Pressable onPress={() => router.back()} style={{ marginBottom: 20 }}>
-          <Text style={{ color: "#22c55e", fontSize: 16, fontWeight: "600" }}>← Back</Text>
-        </Pressable>
+    <FormScreen>
+      <BackButton />
+      <Heading title="Injuries & Equipment" subtitle="We'll plan around both." />
+
+      <Field
+        label="Current or past injuries (optional)"
+        placeholder="e.g. sore left knee"
+        value={injuries}
+        onChangeText={setInjuries}
+        maxLength={500}
+        multiline
+      />
+
+      <Text style={{ color: "#aaa", fontSize: 14, marginBottom: 8, marginLeft: 4 }}>Available equipment</Text>
+      <MultiSelect
+        data={EQUIPMENT_OPTIONS}
+        labelField="label"
+        valueField="value"
+        placeholder={equipment.length ? `${equipment.length} selected` : "Select"}
+        value={equipment}
+        onChange={(items) => setEquipment(normalizeEquipment(equipment, items))}
+        flatListProps={{ showsVerticalScrollIndicator: true, indicatorStyle: "white", persistentScrollbar: true }}
+        {...pickerStyles}
+      />
+      <Text style={{ color: "#888", fontSize: 12, marginTop: 6, marginLeft: 4, marginBottom: 16 }}>Scroll to see all options</Text>
+
+      {equipment.includes("other") && (
+        <Field label="Other equipment" value={otherEquipment} onChangeText={setOtherEquipment} maxLength={200} />
       )}
 
-      <View>
-        <Text style={{ color: "white", fontSize: 34, fontWeight: "bold" }}>
-          Injuries & Equipment
-        </Text>
-        <Text style={{ color: "#aaa", fontSize: 16, marginTop: 10, lineHeight: 22 }}>
-          Tell us about any injuries or equipment preferences to get a personalized training plan.
-        </Text>
-      </View>
+      <Text style={{ color: "#888", fontSize: 13, lineHeight: 19, textAlign: "center", marginBottom: 14 }}>
+        Plans are general fitness guidance, not medical advice. Check with a doctor before starting if you have an injury or health condition.
+      </Text>
 
-      <View style={{ marginTop: 24, gap: 18 }}>
-        <TextInput
-          placeholder="List any current or past injuries:"
-          placeholderTextColor="#777"
-          value={injuries}
-          onChangeText={setInjuries}
-          style={{
-            color: "#ffffff",
-            fontSize: 16,
-            backgroundColor: "#1a1a1a",
-            borderRadius: 16,
-            padding: 16,
-          }}
-        />
-
-        <View>
-          <MultiSelect
-            data={[
-              { label: "Gym Access", value: "gym_access" },
-              { label: "Dumbbells/Medicine Ball", value: "dumbbells_medicine_ball" },
-              { label: "Resistance Bands", value: "resistance_bands" },
-              { label: "Cardio Machines", value: "cardio_machines" },
-              { label: "Jump Rope", value: "jump_rope" },
-              { label: "Agility Ladder", value: "agility_ladder" },
-              { label: "None", value: "none" },
-              { label: "Other", value: "other" },
-            ]}
-            labelField="label"
-            valueField="value"
-            placeholder="Select available equipment"
-            value={equipment}
-            onChange={(item) => setEquipment(item)}
-            flatListProps={{
-              showsVerticalScrollIndicator: true,
-              indicatorStyle: "white",
-              persistentScrollbar: true,
-            }}
-            style={{ backgroundColor: "#1a1a1a", borderRadius: 16, padding: 16 }}
-            containerStyle={{ backgroundColor: "#1a1a1a", borderRadius: 16, borderWidth: 0, overflow: "hidden" }}
-            itemContainerStyle={{ backgroundColor: "#1a1a1a" }}
-            itemTextStyle={{ color: "#777", fontSize: 16 }}
-            activeColor="#22c55e"
-            placeholderStyle={{ color: "#777", fontSize: 16 }}
-            selectedTextStyle={{ color: "#ffffff", fontSize: 16 }}
-          />
-          <Text style={{ color: "#555", fontSize: 12, marginTop: 6, marginLeft: 4 }}>
-            Scroll to see all options
-          </Text>
-        </View>
-
-        {equipment.includes("other") && (
-          <TextInput
-            placeholder="If other, please specify:"
-            placeholderTextColor="#777"
-            value={otherEquipment}
-            onChangeText={setOtherEquipment}
-            style={{
-              backgroundColor: "#1a1a1a",
-              color: "#ffffff",
-              borderRadius: 16,
-              padding: 16,
-              fontSize: 16,
-            }}
-          />
-        )}
-
-        {errorMessage ? (
-          <Text style={{ color: "#ff4d4d", fontSize: 15, textAlign: "center" }}>
-            {errorMessage}
-          </Text>
-        ) : null}
-
-        {isGenerating ? (
-          <View style={{ marginTop: 24 }}>
-            <Text
-              style={{
-                color: "#ffffff",
-                fontSize: 16,
-                fontWeight: "600",
-                textAlign: "center",
-                marginBottom: 12,
-              }}
-            >
-              {statusMessage}
-            </Text>
-
-            <View
-              style={{
-                height: 12,
-                backgroundColor: "#1a1a1a",
-                borderRadius: 20,
-                overflow: "hidden",
-              }}
-            >
-              <View
-                style={{
-                  height: "100%",
-                  width: `${progress}%`,
-                  backgroundColor: "#22c55e",
-                  borderRadius: 20,
-                }}
-              />
-            </View>
-
-            <Text style={{ color: "#aaa", fontSize: 14, textAlign: "center", marginTop: 10 }}>
-              {progress}%
-            </Text>
-
-            <ActivityIndicator size="small" color="#22c55e" style={{ marginTop: 16 }} />
-          </View>
-        ) : (
-          <Pressable
-            onPress={async () => {
-              if (!injuries || equipment.length === 0) {
-                setErrorMessage("Please fill out all fields.");
-                return;
-              }
-
-              if (equipment.includes("other") && !otherEquipment) {
-                setErrorMessage("Please specify your other equipment.");
-                return;
-              }
-
-              setIsGenerating(true);
-              startProgressAnimation();
-
-              const { data: userData, error: userError } = await supabase.auth.getUser();
-
-              if (userError || !userData.user) {
-                setErrorMessage("You must be logged in to continue.");
-                setIsGenerating(false);
-                setProgress(0);
-                return;
-              }
-
-              const { error } = await supabase
-                .from("profiles")
-                .update({
-                  injuries,
-                  equipment,
-                  other_equipment: otherEquipment,
-                  profile_completed: true,
-                })
-                .eq("id", userData.user.id);
-
-              if (error) {
-                setErrorMessage(error.message);
-                setIsGenerating(false);
-                setProgress(0);
-                return;
-              }
-
-              const { data: profile, error: profileError } = await supabase
-                .from("profiles")
-                .select("*")
-                .eq("id", userData.user.id)
-                .maybeSingle();
-
-              if (profileError) {
-                setErrorMessage(profileError.message);
-                setIsGenerating(false);
-                setProgress(0);
-                return;
-              }
-
-              if (!profile) {
-                setErrorMessage("Profile not found.");
-                setIsGenerating(false);
-                setProgress(0);
-                return;
-              }
-
-              const plan = await generateWorkoutPlan(profile);
-
-              const { error: planError } = await supabase
-                .from("profiles")
-                .update({
-                  current_plan: plan,
-                  plan_created_at: new Date().toISOString(),
-                })
-                .eq("id", userData.user.id);
-
-              if (planError) {
-                setErrorMessage(planError.message);
-                setIsGenerating(false);
-                setProgress(0);
-                return;
-              }
-
-              setProgress(100);
-              setStatusMessage("Plan generated!");
-
-              setTimeout(() => {
-                router.push("/plan");
-              }, 1000);
-            }}
-            style={{
-              backgroundColor: "#22c55e",
-              borderRadius: 50,
-              padding: 16,
-              marginTop: 24,
-              alignSelf: "center",
-              width: "50%",
-            }}
-          >
-            <Text style={{ color: "#ffffff", fontSize: 16, fontWeight: "bold", textAlign: "center" }}>
-              Generate Plan
-            </Text>
-          </Pressable>
-        )}
-      </View>
-    </ScrollView>
+      <FormMessage error={error} />
+      <PrimaryButton title={profileSaved ? "Try Again" : "Generate Plan"} onPress={generate} />
+      {profileSaved ? <LinkButton title="Skip for now" onPress={() => openApp("/home")} /> : null}
+    </FormScreen>
   );
 }
